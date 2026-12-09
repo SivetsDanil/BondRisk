@@ -41,6 +41,16 @@ def instruments():
                 'instruments': [catalog.encode_bond(bond) for bond in catalog.list_bonds(db, dataset)]}
 
 
+@api.get('/api/instruments/search')
+def search_instruments():
+    if current_app.config['DATASET'] != 'moex':
+        raise moex.BondNotFound('Поиск выпусков доступен в режиме Московской биржи.')
+    query = request.args.get('q', '').strip()
+    if query and not 3 <= len(query) <= 80:
+        raise InputError('Введите от 3 до 80 символов для поиска облигаций.')
+    return {'instruments': moex.search_bonds(query)}
+
+
 @api.get('/api/instruments/<isin>')
 def instrument(isin):
     isin = normalize_isin(isin)
