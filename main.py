@@ -1,11 +1,13 @@
 import os
-from contextlib import closing
+import socket
+from contextlib import ExitStack, closing
 from datetime import date
+from errno import EACCES, EADDRINUSE
 from pathlib import Path
 
 import click
 from flask import Flask, render_template
-from waitress import serve
+from waitress import create_server
 
 from bond_risk import catalog, moex
 from bond_risk.api import api
@@ -70,12 +72,47 @@ def create_app(test_config=None):
     return app
 
 
+def port_unavailable(error):
+    return error.errno in (EACCES, EADDRINUSE, 10013, 10048)
+
+
+def local_listener():
+    for port in (8080, 8000, 0):
+        listener = socket.socket()
+        try:
+            listener.bind(('127.0.0.1', port))
+        except OSError as error:
+            listener.close()
+            if not port or not port_unavailable(error):
+                raise
+        else:
+            return listener
+
+
 def main():
     app = create_app()
     host = os.environ.get('DV01_HOST', '127.0.0.1')
-    port = int(os.environ.get('PORT', '8080'))
-    print(f'Экран расчёта DV01: http://{host}:{port}', flush=True)
-    serve(app, host=host, port=port, max_request_body_size=app.config['MAX_CONTENT_LENGTH'])
+    configured_port = os.environ.get('PORT')
+    with ExitStack() as stack:
+        if host == '127.0.0.1' and configured_port is None:
+            listener = stack.enter_context(local_listener())
+            listen = {'sockets': [listener]}
+        else:
+            listen = {'host': host, 'port': int(configured_port) if configured_port is not None else 8080}
+        try:
+            server = create_server(app, max_request_body_size=app.config['MAX_CONTENT_LENGTH'], **listen)
+        except OSError as error:
+            if 'port' not in listen or not port_unavailable(error):
+                raise
+            raise SystemExit(f"Порт {listen['port']} занят или недоступен. Укажите свободный порт через PORT.") from error
+        addresses = getattr(server, 'effective_listen', None)
+        if addresses is None:
+            addresses = [(server.effective_host, server.effective_port)]
+        for address, port in addresses:
+            if ':' in address:
+                address = f'[{address}]'
+            print(f'Экран расчёта DV01: http://{address}:{port}', flush=True)
+        server.run()
 
 
 if __name__ == '__main__':
