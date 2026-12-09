@@ -10,6 +10,10 @@
   const liveMarket = document.body.dataset.dataset === 'moex';
   const bondPicker = $('bond-picker');
   const bondSearch = $('bond-search');
+  const watchButton = $('watch-bond');
+  const watches = new Map();
+  const watchPrefix = 'bondrisk.watch.';
+  const watchQuotePrefix = 'bondrisk.watch-quote.';
   const instruments = new Map();
   const pendingQuotes = new Map();
   const quoteTimes = new Map();
@@ -26,6 +30,8 @@
   let defaultBonds = null;
   let searchTimer;
   let searchRequest;
+  let selectedBond = null;
+  let refreshingWatches = false;
 
   async function request(path, options) {
     const response = await fetch(path, options);
@@ -33,7 +39,11 @@
       throw new Error('Сервер сейчас недоступен. Повторите попытку.');
     }
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error ?? 'Ошибка сервера.');
+    if (!response.ok) {
+      const error = new Error(data.error ?? 'Ошибка сервера.');
+      error.status = response.status;
+      throw error;
+    }
     return data;
   }
 
@@ -99,6 +109,11 @@
     $('amount').placeholder = rubMode ? 'Например, 9 500' : 'Например, 10';
     $('instrument-info').hidden = !instrument;
     $('position-preview').hidden = true;
+    if (watchButton) {
+      const watched = watches.has(isin);
+      watchButton.textContent = watched ? 'Облигация под наблюдением' : 'Отслеживать облигацию';
+      watchButton.disabled = watched || !isValidIsin(isin);
+    }
     if (!instrument) return;
 
     $('instrument-name').textContent = instrument.name;
@@ -166,6 +181,7 @@
   function resetForm() {
     $('position-form').reset();
     if (bondPicker) bondPicker.open = false;
+    selectedBond = null;
     editing = -1;
     $('form-heading').textContent = 'Новая позиция';
     $('save-position').textContent = 'Добавить позицию';
@@ -342,6 +358,15 @@
     }
   }
 
+  function chooseBond(instrument) {
+    selectedBond = instrument;
+    $('isin').value = instrument.isin;
+    if (bondPicker) bondPicker.open = false;
+    clearError();
+    lookupIsin();
+    $('amount').focus();
+  }
+
   function renderCatalog(items) {
     const visible = liveMarket ? items : items.slice(0, 6);
     $('catalog').replaceChildren(...visible.map(instrument => {
@@ -351,13 +376,7 @@
       label.append(node('strong', instrument.name), node('span', instrument.isin, 'isin-id'));
       button.append(label);
       if (instrument.currency) button.append(node('span', instrument.currency, 'currency'));
-      button.addEventListener('click', () => {
-        $('isin').value = instrument.isin;
-        if (bondPicker) bondPicker.open = false;
-        clearError();
-        lookupIsin();
-        $('amount').focus();
-      });
+      button.addEventListener('click', () => chooseBond(instrument));
       return button;
     }));
   }
@@ -410,6 +429,117 @@
     }
   }
 
+  function saveWatchData(key, value) {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    } catch {
+      catalogMessage('watch-storage-error', 'Браузер не смог сохранить список наблюдения.');
+    }
+  }
+
+  function restoreWatches() {
+    try {
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index);
+        if (!key?.startsWith(watchPrefix)) continue;
+        const isin = key.slice(watchPrefix.length);
+        if (!isValidIsin(isin)) continue;
+        const quote = JSON.parse(localStorage.getItem(watchQuotePrefix + isin));
+        const name = localStorage.getItem(key);
+        const label = name && name !== isin ? name : quote?.name || isin;
+        watches.set(isin, { isin, name: label, quote, fresh: false });
+      }
+    } catch {
+      catalogMessage('watch-storage-error', 'Браузер не смог восстановить список наблюдения.');
+    }
+  }
+
+  function addWatch() {
+    const isin = $('isin').value.trim().toUpperCase();
+    if (!isValidIsin(isin) || watches.has(isin)) return;
+    const instrument = findInstrument(isin);
+    const name = instrument?.name ?? (selectedBond?.isin === isin ? selectedBond.name : isin);
+    const quote = instrument?.quote_date ? {
+      name, quote_percent: instrument.quote_percent, quote_date: instrument.quote_date,
+      quote_time: instrument.quote_time, quote_type: instrument.quote_type, change_pp: instrument.change_pp,
+    } : null;
+    const fresh = Date.now() - quoteTimes.get(isin) < 60_000;
+    watches.set(isin, { isin, name, quote, fresh });
+    saveWatchData(watchPrefix + isin, name);
+    if (quote) saveWatchData(watchQuotePrefix + isin, JSON.stringify(quote));
+    syncFields();
+    renderWatches();
+    refreshWatches();
+  }
+
+  function removeWatch(isin) {
+    watches.delete(isin);
+    saveWatchData(watchPrefix + isin, null);
+    saveWatchData(watchQuotePrefix + isin, null);
+    syncFields();
+    renderWatches();
+    if (!watches.size) catalogMessage('watch-status', '');
+  }
+
+  function renderWatches() {
+    $('watch-empty').hidden = watches.size > 0;
+    $('watch-refresh').disabled = refreshingWatches || !watches.size;
+    $('watch-list').replaceChildren(...Array.from(watches.values(), bond => {
+      const item = node('li');
+      const { quote } = bond;
+      const select = node('button', bond.name, 'row-button watch-name');
+      select.type = 'button';
+      select.title = 'Открыть в калькуляторе';
+      select.addEventListener('click', () => chooseBond(bond));
+      const price = quote ? `${number.format(quote.quote_percent)}%` : '—';
+      const detail = quote ? quoteDetails(quote) : 'Котировка пока не получена';
+      const change = quote?.change_pp == null ? '' :
+        ` · ${Number(quote.change_pp) > 0 ? '+' : ''}${number.format(quote.change_pp)} п.п. к предыдущим торгам`;
+      const note = [quote && !bond.fresh && 'Сохранённая цена', bond.error].filter(Boolean).join(' · ');
+      const remove = node('button', 'Убрать', 'row-button remove');
+      remove.type = 'button';
+      remove.setAttribute('aria-label', `Убрать из наблюдения ${bond.name}`);
+      remove.addEventListener('click', () => removeWatch(bond.isin));
+      item.append(select, node('strong', price, 'watch-price'), node('p', `${detail}${change}`, 'isin-id watch-detail'),
+        node('p', note, 'hint watch-note'), remove);
+      return item;
+    }));
+  }
+
+  async function refreshWatches() {
+    if (refreshingWatches || !watches.size) return;
+    refreshingWatches = true;
+    $('watch-refresh').disabled = true;
+    catalogMessage('watch-status', 'Обновляем котировки…');
+    let warning = '';
+    try {
+      for (const [isin, bond] of watches) {
+        try {
+          const quote = await request(`/api/instruments/${isin}/quote`, { cache: 'no-store' });
+          if (watches.get(isin) !== bond) continue;
+          bond.quote = quote;
+          bond.fresh = true;
+          bond.error = '';
+          if (bond.name === isin) bond.name = quote.name;
+          saveWatchData(watchQuotePrefix + isin, JSON.stringify(quote));
+        } catch (error) {
+          bond.fresh = false;
+          if (error.status === 503 || error instanceof TypeError) {
+            warning = error.status === 503 ? error.message : 'Не удалось связаться с сервером калькулятора.';
+            for (const item of watches.values()) item.fresh = false;
+            break;
+          }
+          bond.error = error.message;
+        }
+      }
+    } finally {
+      refreshingWatches = false;
+      renderWatches();
+      catalogMessage('watch-status', watches.size ? warning : '');
+    }
+  }
+
   async function start() {
     $('save-position').disabled = true;
     $('load-example').disabled = true;
@@ -451,6 +581,16 @@
       event.preventDefault();
       $('catalog').querySelector('button')?.focus();
     });
+  }
+  if (watchButton) {
+    restoreWatches();
+    renderWatches();
+    watchButton.addEventListener('click', addWatch);
+    $('watch-refresh').addEventListener('click', refreshWatches);
+    setInterval(() => {
+      if (!document.hidden) refreshWatches();
+    }, 60_000);
+    refreshWatches();
   }
   $('isin').addEventListener('input', () => { clearError(); lookupIsin(); });
   $('amount').addEventListener('input', () => { clearError(); syncFields(); });

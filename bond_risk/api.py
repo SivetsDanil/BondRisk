@@ -23,6 +23,15 @@ def moex_instrument(isin):
     return quote
 
 
+def require_moex_isin(isin):
+    isin = normalize_isin(isin)
+    if not is_valid_isin(isin):
+        raise InputError('Проверьте ISIN и его контрольную цифру.')
+    if current_app.config['DATASET'] != 'moex':
+        raise moex.BondNotFound('Котировки ИСС доступны в режиме Московской биржи.')
+    return isin
+
+
 @api.get('/healthz')
 def health():
     with closing(catalog.connect(current_app.config['DATABASE'])) as db:
@@ -53,12 +62,19 @@ def search_instruments():
 
 @api.get('/api/instruments/<isin>')
 def instrument(isin):
-    isin = normalize_isin(isin)
-    if not is_valid_isin(isin):
-        raise InputError('Проверьте ISIN и его контрольную цифру.')
-    if current_app.config['DATASET'] != 'moex':
-        raise moex.BondNotFound('Поиск по ISIN в ИСС доступен в режиме Московской биржи.')
-    return jsonify(moex_instrument(isin))
+    return jsonify(moex_instrument(require_moex_isin(isin)))
+
+
+@api.get('/api/instruments/<isin>/quote')
+def instrument_quote(isin):
+    isin = require_moex_isin(isin)
+    database = current_app.config['DATABASE']
+    cached = catalog.recent_quote(database, isin, time() - MOEX_CACHE_SECONDS)
+    if cached is not None and 'change_pp' in cached:
+        return {key: cached['instrument'][key] for key in ('isin', 'name', 'quote_percent')} | {
+            key: cached[key] for key in ('quote_date', 'quote_time', 'quote_type', 'change_pp')
+        }
+    return moex.load_quote(isin)
 
 
 @api.post('/api/calculate')
