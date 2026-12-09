@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from .market import cbr_rates
-from .risk import Bond, InputError
+from .risk import Bond, InputError, is_valid_isin, normalize_isin
 
 
 ISS = 'https://iss.moex.com/iss'
@@ -55,6 +55,22 @@ def records(payload, table):
         return [dict(zip(columns, row)) for row in block['data']]
     except (KeyError, TypeError, AttributeError) as error:
         raise IssUnavailable('ИСС Московской биржи вернул неожиданный формат данных.') from error
+
+
+def search_bonds(query):
+    filters = {'q': query, 'group_by': 'group', 'group_by_filter': 'stock_bonds'} if query else {
+        'group_by': 'type', 'group_by_filter': 'ofz_bond',
+    }
+    data = fetch_iss('/securities.json', is_trading=1, limit=20, **filters, **{'iss.only': 'securities'})
+    results = {}
+    for row in records(data, 'securities'):
+        isin = normalize_isin(row.get('ISIN'))
+        if (row.get('GROUP') != 'stock_bonds' or row.get('IS_TRADED') != 1
+                or not row.get('PRIMARY_BOARDID') or not is_valid_isin(isin)):
+            continue
+        name = row.get('NAME') or row.get('SHORTNAME') or isin
+        results.setdefault(isin, {'isin': isin, 'name': name})
+    return list(results.values())
 
 
 def number(value):

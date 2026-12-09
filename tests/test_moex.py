@@ -110,6 +110,38 @@ class MoexIntegrationTest(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertNotIn('total', response.json)
 
+    def test_search_returns_distinct_traded_bonds(self):
+        bond = {'isin': ISIN, 'name': 'ОФЗ 26238', 'group': 'stock_bonds', 'is_traded': 1, 'primary_boardid': BOARD}
+        self.fetch.side_effect = None
+        self.fetch.return_value = {'securities': block(
+            bond, {**bond, 'name': 'Другая запись того же выпуска'},
+            {**bond, 'isin': 'RU000A106Z61', 'is_traded': 0},
+            {**bond, 'isin': 'RU000A10D533', 'group': 'stock_shares'},
+            {**bond, 'isin': 'RU000A1038V0'},
+        )}
+        response = self.client.get('/api/instruments/search', query_string={'q': ' ОФЗ '})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json['instruments'], [{'isin': ISIN, 'name': 'ОФЗ 26238'}])
+        self.fetch.assert_called_once_with(
+            '/securities.json', is_trading=1, limit=20, q='ОФЗ', group_by='group', group_by_filter='stock_bonds',
+            **{'iss.only': 'securities'},
+        )
+
+    def test_default_search_lists_government_bonds(self):
+        self.fetch.side_effect = None
+        self.fetch.return_value = {'securities': block()}
+        response = self.client.get('/api/instruments/search')
+        self.assertEqual(response.json['instruments'], [])
+        self.fetch.assert_called_once_with(
+            '/securities.json', is_trading=1, limit=20, group_by='type', group_by_filter='ofz_bond',
+            **{'iss.only': 'securities'},
+        )
+
+    def test_search_skips_request_for_too_short_query(self):
+        response = self.client.get('/api/instruments/search', query_string={'q': 'ОФ'})
+        self.assertEqual(response.status_code, 400)
+        self.fetch.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

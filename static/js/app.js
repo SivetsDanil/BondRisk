@@ -8,6 +8,8 @@
   const signedMoney = value => value >= 0.005 ? `+${money(value)}` : money(value);
   const maxPositions = Number(document.body.dataset.maxPositions);
   const liveMarket = document.body.dataset.dataset === 'moex';
+  const bondPicker = $('bond-picker');
+  const bondSearch = $('bond-search');
   const instruments = new Map();
   const pendingQuotes = new Map();
   const quoteTimes = new Map();
@@ -20,6 +22,10 @@
   let loading = true;
   let saving = false;
   let marketRevision = null;
+  let quickBonds = [];
+  let defaultBonds = null;
+  let searchTimer;
+  let searchRequest;
 
   async function request(path, options) {
     const response = await fetch(path, options);
@@ -117,6 +123,7 @@
     $('form-error').hidden = true;
     $('isin').removeAttribute('aria-invalid');
     $('amount').removeAttribute('aria-invalid');
+    bondSearch?.removeAttribute('aria-invalid');
   }
 
   function showFormError(message, field) {
@@ -158,6 +165,7 @@
 
   function resetForm() {
     $('position-form').reset();
+    if (bondPicker) bondPicker.open = false;
     editing = -1;
     $('form-heading').textContent = 'Новая позиция';
     $('save-position').textContent = 'Добавить позицию';
@@ -173,6 +181,10 @@
     if (loading || saving) return;
     clearError();
     const isin = $('isin').value.trim().toUpperCase();
+    if (bondPicker && !isin) {
+      bondPicker.open = true;
+      return showFormError('Выберите облигацию из списка или введите ISIN.', bondSearch);
+    }
     if (!isValidIsin(isin)) return showFormError('Проверьте ISIN и его контрольную цифру.', $('isin'));
     if (editing === -1 && positions.length >= maxPositions) {
       return showFormError(`Допустимо до ${maxPositions} позиций.`);
@@ -331,7 +343,8 @@
   }
 
   function renderCatalog(items) {
-    $('catalog').replaceChildren(...items.slice(0, 6).map(instrument => {
+    const visible = liveMarket ? items : items.slice(0, 6);
+    $('catalog').replaceChildren(...visible.map(instrument => {
       const button = node('button', undefined, 'catalog-item');
       button.type = 'button';
       const label = node('span');
@@ -340,12 +353,61 @@
       if (instrument.currency) button.append(node('span', instrument.currency, 'currency'));
       button.addEventListener('click', () => {
         $('isin').value = instrument.isin;
+        if (bondPicker) bondPicker.open = false;
         clearError();
         lookupIsin();
         $('amount').focus();
       });
       return button;
     }));
+  }
+
+  function catalogMessage(id, message) {
+    $(id).textContent = message;
+    $(id).hidden = !message;
+  }
+
+  function queueBondSearch() {
+    clearTimeout(searchTimer);
+    searchRequest?.abort();
+    if (!bondPicker.open) return;
+
+    const query = bondSearch.value.trim();
+    catalogMessage('catalog-error', '');
+    catalogMessage('catalog-hint', '');
+    renderCatalog(query ? [] : defaultBonds ?? quickBonds);
+    if (!query && defaultBonds) return;
+    if (query && query.length < 3) {
+      catalogMessage('catalog-hint', 'Введите хотя бы 3 символа.');
+      return;
+    }
+    catalogMessage('catalog-hint', query ? 'Ищем облигации…' : 'Загружаем список облигаций…');
+    searchTimer = setTimeout(() => searchBonds(query), query ? 300 : 0);
+  }
+
+  async function searchBonds(query) {
+    const controller = new AbortController();
+    searchRequest = controller;
+    try {
+      const { instruments: found } = await request(`/api/instruments/search?q=${encodeURIComponent(query)}`,
+        { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (!query) {
+        const quickIsins = new Set(quickBonds.map(bond => bond.isin));
+        defaultBonds = [...quickBonds, ...found.filter(bond => !quickIsins.has(bond.isin))];
+      }
+      const items = query ? found : defaultBonds;
+      renderCatalog(items);
+      catalogMessage('catalog-hint', items.length ? '' : 'Облигации не найдены.');
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      catalogMessage('catalog-hint', '');
+      if (query) {
+        renderCatalog(quickBonds.filter(bond =>
+          `${bond.name} ${bond.isin}`.toLowerCase().includes(query.toLowerCase())));
+      }
+      catalogMessage('catalog-error', error.message || 'Не удалось загрузить список облигаций.');
+    }
   }
 
   async function start() {
@@ -365,7 +427,9 @@
         $('dataset-label').textContent = `Рыночный снимок ${shortDate(snapshot.market_date)}`;
       }
       if (items.length > 6) $('catalog-hint').textContent = 'Выберите бумагу из списка или введите другой ISIN из справочника.';
-      renderCatalog(examples ?? items);
+      quickBonds = examples ?? items;
+      if (bondPicker?.open) queueBondSearch();
+      else renderCatalog(quickBonds);
       loading = false;
       $('save-position').disabled = false;
       $('load-example').hidden = dataset !== 'demo';
@@ -374,10 +438,20 @@
     } catch (error) {
       $('catalog-error').hidden = false;
       $('catalog-error').textContent = error.message || 'Не удалось загрузить справочник.';
+      if (liveMarket) showLookupStatus($('catalog-error').textContent);
     }
   }
 
   $('position-form').addEventListener('submit', addOrUpdate);
+  if (bondPicker) {
+    bondPicker.addEventListener('toggle', queueBondSearch);
+    bondSearch.addEventListener('input', () => { clearError(); queueBondSearch(); });
+    bondSearch.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      $('catalog').querySelector('button')?.focus();
+    });
+  }
   $('isin').addEventListener('input', () => { clearError(); lookupIsin(); });
   $('amount').addEventListener('input', () => { clearError(); syncFields(); });
   $('mode').addEventListener('change', () => { clearError(); syncFields(); });
