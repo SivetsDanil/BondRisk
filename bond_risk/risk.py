@@ -67,13 +67,13 @@ def calculate_position(position, find_bond):
     isin = normalize_isin(position.get('isin'))
     if not is_valid_isin(isin):
         raise InputError('Проверьте ISIN и его контрольную цифру.')
-    bond = find_bond(isin)
-    if bond is None:
-        raise InputError('В выбранном справочнике нет бумаги с таким ISIN.')
     mode = position.get('mode')
     if mode not in ('quantity', 'rub'):
         raise InputError('Выберите способ ввода позиции.')
     amount = parse_amount(position.get('amount'), mode)
+    bond = find_bond(isin)
+    if bond is None:
+        raise InputError('В выбранном справочнике нет бумаги с таким ISIN.')
 
     if bond.coupon_type == 'floating' and bond.payments_per_year:
         duration = Decimal(1) / bond.payments_per_year
@@ -105,5 +105,5 @@ def calculate_scenario(positions, find_bond):
             try:
                 rows.append(calculate_position(position, find_bond))
             except InputError as error:
-                raise InputError(f'Позиция {index}. {error}') from error
+                raise type(error)(f'Позиция {index}. {error}') from error
         return {'rows': rows, 'total': sum(row['dv01'] for row in rows)}
