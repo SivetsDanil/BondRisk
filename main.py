@@ -7,7 +7,7 @@ import click
 from flask import Flask, render_template
 from waitress import serve
 
-from bond_risk import catalog
+from bond_risk import catalog, moex
 from bond_risk.api import api
 from bond_risk.market import cbr_rates, load_market_csv
 from bond_risk.risk import MAX_POSITIONS, InputError
@@ -20,7 +20,7 @@ def create_app(test_config=None):
     app = Flask(__name__, instance_path=str(ROOT / 'instance'))
     app.config.update(
         DATABASE=os.environ.get('DV01_DATABASE', str(Path(app.instance_path) / 'catalog.sqlite3')),
-        DATASET=os.environ.get('DV01_DATASET', 'demo'),
+        DATASET=os.environ.get('DV01_DATASET', 'moex'),
         MAX_CONTENT_LENGTH=64 * 1024,
     )
     if test_config is not None:
@@ -28,8 +28,8 @@ def create_app(test_config=None):
 
     database = app.config['DATABASE']
     dataset = app.config['DATASET']
-    if dataset not in ('demo', 'market'):
-        raise ValueError('DV01_DATASET должен быть demo или market.')
+    if dataset not in ('moex', 'demo', 'market'):
+        raise ValueError('DV01_DATASET должен быть moex, demo или market.')
     catalog.initialize(database)
     app.register_blueprint(api)
 
@@ -41,6 +41,8 @@ def create_app(test_config=None):
     @app.get('/instruments.html')
     @app.get('/instruments/')
     def instruments():
+        if dataset == 'moex':
+            return render_template('instruments.html', dataset=dataset, instruments=moex.EXAMPLES)
         with closing(catalog.connect(database)) as db:
             bonds = catalog.list_bonds(db, dataset)
         return render_template('instruments.html', dataset=dataset, instruments=bonds)

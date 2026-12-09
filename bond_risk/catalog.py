@@ -59,6 +59,11 @@ def initialize(path):
                 fx_date TEXT NOT NULL,
                 revision INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS moex_quotes (
+                isin TEXT PRIMARY KEY,
+                fetched_at REAL NOT NULL,
+                payload TEXT NOT NULL
+            );
         ''')
         for record in json.loads(FIXTURES.read_text(encoding='utf-8')):
             insert(db, 'demo', decode_bond(record), ignore_existing=True)
@@ -95,6 +100,22 @@ def from_row(row):
 def snapshot(db, dataset):
     row = db.execute('SELECT market_date, fx_date, revision FROM snapshots WHERE dataset = ?', (dataset,)).fetchone()
     return dict(row) if row else None
+
+
+def recent_quote(path, isin, cutoff):
+    with closing(connect(path)) as db:
+        row = db.execute('SELECT payload FROM moex_quotes WHERE isin = ? AND fetched_at >= ?',
+                         (isin, cutoff)).fetchone()
+    return json.loads(row['payload']) if row else None
+
+
+def save_quote(path, isin, fetched_at, payload):
+    with closing(connect(path)) as db, db:
+        db.execute('''
+            INSERT INTO moex_quotes (isin, fetched_at, payload) VALUES (?, ?, ?)
+            ON CONFLICT(isin) DO UPDATE SET fetched_at = excluded.fetched_at, payload = excluded.payload
+            WHERE excluded.fetched_at >= moex_quotes.fetched_at
+        ''', (isin, fetched_at, json.dumps(payload, ensure_ascii=False)))
 
 
 def replace_market(path, bonds, market_date, fx_date):

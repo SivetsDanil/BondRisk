@@ -8,9 +8,9 @@
   <div class="intro">
     <div>
       <h1>Справочник облигаций</h1>
-      <p>Выберите облигацию, чтобы открыть калькулятор с её ISIN.</p>
+      <p>{{ 'Выберите выпуск. Калькулятор запросит котировку по его ISIN на Московской бирже.' if dataset == 'moex' else 'Выберите облигацию, чтобы открыть калькулятор с её ISIN.' }}</p>
     </div>
-    <span class="data-label"><span></span>{{ 'Тестовые данные' if dataset == 'demo' else 'Рыночный снимок' }}</span>
+    <span class="data-label"><span></span>{{ {'demo': 'Тестовые данные', 'market': 'Рыночный снимок', 'moex': 'Московская биржа'}[dataset] }}</span>
   </div>
 
   {% if instruments %}
@@ -19,8 +19,10 @@
     <li>
       <div>
         <strong class="name">{{ instrument.name }}</strong>
-        <span class="isin-id">{{ instrument.isin }} · {{ instrument.currency }}</span>
+        <span class="isin-id">{{ instrument.isin }}{% if dataset != 'moex' %} · {{ instrument.currency }}{% endif %}</span>
+        {% if dataset != 'moex' %}
         <p class="hint">Номинал {{ instrument.face_value | string | replace('.', ',') }} {{ instrument.currency }} · котировка {{ instrument.quote_percent | string | replace('.', ',') }}% · {{ 'плавающий купон' if instrument.coupon_type == 'floating' else 'фиксированный купон' }}</p>
+        {% endif %}
       </div>
       <a class="button button-primary" href="{{ url_for('index', isin=instrument.isin) }}" aria-label="Открыть расчёт для {{ instrument.isin }}">К расчёту</a>
     </li>

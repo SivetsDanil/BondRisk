@@ -14,7 +14,7 @@
         <h1>Процентный риск облигаций</h1>
         <p>Оцените, как изменится стоимость гипотетических позиций при росте ставки на 1 базисный пункт.</p>
       </div>
-      <span class="data-label"><span></span><strong id="dataset-label">{{ 'Тестовые данные' if dataset == 'demo' else 'Рыночный снимок' }}</strong></span>
+      <span class="data-label"><span></span><strong id="dataset-label">{{ {'demo': 'Тестовые данные', 'market': 'Рыночный снимок', 'moex': 'Московская биржа · данные с задержкой'}[dataset] }}</strong></span>
     </div>
 
     <div class="workspace">
@@ -27,7 +27,7 @@
             <div class="form-grid">
               <div class="field">
                 <label for="isin">ISIN</label>
-                <input id="isin" name="isin" maxlength="24" placeholder="12 символов" autocomplete="off" spellcheck="false" aria-describedby="instrument-info form-error" required>
+                <input id="isin" name="isin" maxlength="24" placeholder="12 символов" autocomplete="off" spellcheck="false" aria-describedby="instrument-info isin-status form-error" required>
               </div>
               <div class="field">
                 <label for="mode">Способ ввода</label>
@@ -41,6 +41,7 @@
                 <input id="amount" name="amount" maxlength="24" inputmode="text" placeholder="Например, 10" autocomplete="off" aria-describedby="amount-hint form-error" required>
               </div>
             </div>
+            <p class="hint" id="isin-status" role="status" hidden></p>
             <div class="instrument-info" id="instrument-info" hidden>
               <strong id="instrument-name"></strong>
               <span id="instrument-terms"></span>
@@ -64,7 +65,7 @@
           </div>
           <div class="empty" id="positions-empty">
             <strong>Сценарий пока пуст</strong>
-            <p>{{ 'Добавьте бумагу через форму или загрузите пример с двумя позициями.' if dataset == 'demo' else 'Введите ISIN из загруженного справочника и добавьте позицию.' }}</p>
+            <p>{{ 'Добавьте бумагу через форму или загрузите пример с двумя позициями.' if dataset == 'demo' else 'Введите ISIN облигации и добавьте позицию.' }}</p>
           </div>
           <div class="table-wrapper" id="table-wrapper" role="region" aria-label="Таблица позиций" tabindex="0" hidden>
             <table>
@@ -75,7 +76,7 @@
         </section>
       </div>
 
-      <aside class="scenario-sidebar" aria-label="Результат и тестовые инструменты">
+      <aside class="scenario-sidebar" aria-label="Результат и инструменты">
         <section class="result-card" aria-labelledby="result-heading">
           <h2 id="result-heading">DV01 по сценарию</h2>
           <p class="result-subtitle">Изменение стоимости при росте ставки на 1 б.п.</p>
@@ -86,8 +87,8 @@
           <button type="button" class="button button-calculate" id="calculate" disabled>Рассчитать DV01 <span aria-hidden="true">→</span></button>
         </section>
         <section class="card catalog-card" aria-labelledby="catalog-heading">
-          <h2 id="catalog-heading">{{ 'Тестовые инструменты' if dataset == 'demo' else 'Инструменты' }}</h2>
-          <p id="catalog-hint">Выберите бумагу, чтобы заполнить ISIN.</p>
+          <h2 id="catalog-heading">{{ {'demo': 'Тестовые инструменты', 'market': 'Инструменты', 'moex': 'Облигации для расчёта'}[dataset] }}</h2>
+          <p id="catalog-hint">{{ 'Выберите выпуск или введите ISIN другой облигации.' if dataset == 'moex' else 'Выберите бумагу, чтобы заполнить ISIN.' }}</p>
           <div class="catalog" id="catalog"></div>
           <p class="error" id="catalog-error" role="alert" hidden></p>
         </section>
