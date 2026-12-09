@@ -54,6 +54,9 @@
               </div>
             </div>
             <p class="hint" id="isin-status" role="status" hidden></p>
+            {% if dataset == 'moex' %}
+            <button type="button" class="button button-plain watch-add" id="watch-bond" disabled>Отслеживать облигацию</button>
+            {% endif %}
             <div class="instrument-info" id="instrument-info" hidden>
               <strong id="instrument-name"></strong>
               <span id="instrument-terms"></span>
@@ -98,7 +101,18 @@
           </div>
           <button type="button" class="button button-calculate" id="calculate" disabled>Рассчитать DV01 <span aria-hidden="true">→</span></button>
         </section>
-        {% if dataset != 'moex' %}
+        {% if dataset == 'moex' %}
+        <section class="card catalog-card" aria-labelledby="watch-heading">
+          <div class="watch-header">
+            <h2 id="watch-heading">Под наблюдением</h2>
+            <button type="button" class="button button-plain" id="watch-refresh" disabled>Обновить</button>
+          </div>
+          <p id="watch-empty">Выберите выпуск и нажмите «Отслеживать облигацию».</p>
+          <ul class="watch-list" id="watch-list"></ul>
+          <p id="watch-status" role="status" hidden></p>
+          <p id="watch-storage-error" role="status" hidden></p>
+        </section>
+        {% else %}
         <section class="card catalog-card" aria-labelledby="catalog-heading">
           <h2 id="catalog-heading">{{ 'Тестовые инструменты' if dataset == 'demo' else 'Инструменты' }}</h2>
           <p id="catalog-hint">Выберите бумагу, чтобы заполнить ISIN.</p>

@@ -109,6 +109,18 @@ th:last-child, td:last-child { padding-right: 14px; }
 .catalog-item:hover { color: var(--accent); background: #f7fbf8; }
 .catalog-item strong { font-size: 13px; }
 .catalog-item .currency { font-size: 11px; font-weight: 700; color: var(--accent); background: #eaf4ef; border-radius: 5px; padding: 2px 5px; }
+.watch-add { margin-top: 8px; }
+.watch-add:disabled, #watch-refresh:disabled { color: var(--muted); cursor: default; background: transparent; }
+.watch-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.watch-list { margin: 0; padding: 0; list-style: none; }
+.watch-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 10px 0; border-top: 1px solid var(--line); }
+.watch-list li:first-child { margin-top: 6px; }
+.watch-name { justify-self: start; padding: 0; text-align: left; font-weight: 650; color: var(--accent-dark); }
+.watch-price { color: var(--accent-dark); font-size: 14px; }
+.watch-list .remove { grid-column: 2; grid-row: 3; text-align: right; }
+.watch-detail { grid-column: 1 / -1; margin: 0; }
+.watch-detail:empty { display: none; }
+.watch-note { grid-column: 1; grid-row: 3; margin: 0; font-size: 12px; }
 .methodology { margin-top: 19px; }
 .methodology summary { padding: 14px 22px; cursor: pointer; font-weight: 650; font-size: 14px; }
 .method-content { padding: 1px 22px 20px; display: grid; gap: 9px; color: var(--muted); font-size: 14px; }

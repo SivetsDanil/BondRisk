@@ -1,9 +1,12 @@
+import socket
+import ssl
 import unittest
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.error import URLError
 
 from bond_risk import moex
 from main import create_app
@@ -141,6 +144,33 @@ class MoexIntegrationTest(unittest.TestCase):
         response = self.client.get('/api/instruments/search', query_string={'q': 'ОФ'})
         self.assertEqual(response.status_code, 400)
         self.fetch.assert_not_called()
+
+    def test_watch_quote_requires_only_market_data(self):
+        response = self.client.get(f'/api/instruments/{ISIN}/quote')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json['quote_percent'], '100')
+        self.assertEqual(response.json['quote_date'], self.today.isoformat())
+        self.assertEqual(response.json['change_pp'], '10')
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_watch_quote_can_use_cached_risk_quote(self):
+        self.assertEqual(self.quote().status_code, 200)
+        self.fetch.reset_mock()
+        response = self.client.get(f'/api/instruments/{ISIN}/quote')
+        self.assertEqual(response.json['quote_percent'], '100')
+        self.fetch.assert_not_called()
+
+
+class IssConnectionTest(unittest.TestCase):
+    def test_reports_distinct_causes(self):
+        for error, expected in (
+            (socket.timeout('TLS handshake timed out'), 'не ответил вовремя'),
+            (ssl.SSLCertVerificationError('untrusted'), 'не доверяет сертификату'),
+            (socket.gaierror('DNS lookup failed'), 'определить сетевой адрес'),
+        ):
+            with self.subTest(error=error), patch.object(moex, 'urlopen', side_effect=URLError(error)):
+                with self.assertRaisesRegex(moex.IssUnavailable, expected):
+                    moex.fetch_iss('/index.json')
 
 
 if __name__ == '__main__':

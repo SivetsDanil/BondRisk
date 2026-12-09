@@ -1,10 +1,12 @@
 import json
 import re
+import socket
+import ssl
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from math import fsum
 from urllib.parse import quote, urlencode
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 from .market import cbr_rates
@@ -43,9 +45,20 @@ def fetch_iss(path, **params):
     except HTTPError as error:
         if error.code == 404:
             raise BondNotFound('ИСС не нашёл данные для этой облигации.') from error
-        raise IssUnavailable('ИСС Московской биржи недоступен. Повторите попытку позже.') from error
-    except (OSError, ValueError) as error:
-        raise IssUnavailable('ИСС Московской биржи недоступен. Повторите попытку позже.') from error
+        raise IssUnavailable(f'ИСС Московской биржи вернул ошибку HTTP {error.code}.') from error
+    except OSError as error:
+        cause = error.reason if isinstance(error, URLError) else error
+        if isinstance(cause, (TimeoutError, socket.timeout)):
+            message = 'ИСС Московской биржи не ответил вовремя. Проверьте доступ к iss.moex.com из сети сервера.'
+        elif isinstance(cause, ssl.SSLCertVerificationError):
+            message = 'Сервер не доверяет сертификату ИСС. Проверьте сертификаты по инструкции Московской биржи.'
+        elif isinstance(cause, socket.gaierror):
+            message = 'Сервер не смог определить сетевой адрес iss.moex.com.'
+        else:
+            message = 'Не удалось подключиться к iss.moex.com. Проверьте сеть сервера.'
+        raise IssUnavailable(message) from error
+    except ValueError as error:
+        raise IssUnavailable('ИСС Московской биржи вернул неожиданный формат данных.') from error
 
 
 def records(payload, table):
@@ -194,7 +207,7 @@ def scheduled_risk(secid, security, settlement, maturity, currency, face, price)
     return fixed_risk(flows, settlement, face * price / 100 + (accrued or 0))
 
 
-def load_bond(isin):
+def market_data(isin):
     reference = fetch_iss('/securities.json', q=isin, limit=100, **{'iss.only': 'securities'})
     matches = [row for row in records(reference, 'securities')
                if row.get('ISIN') == isin and row.get('IS_TRADED') == 1 and row.get('PRIMARY_BOARDID')]
@@ -209,9 +222,32 @@ def load_bond(isin):
     if security is None:
         raise BondNotFound(f'Облигация с ISIN {isin} не найдена в основном режиме торгов.')
     trades = next((row for row in records(instrument, 'marketdata') if row.get('BOARDID') == board), {})
+    return reference, security, trades
 
-    today = datetime.now(MOSCOW).date()
+
+def quote_fields(security, trades, today):
     price, price_date, price_type, price_time = read_quote(security, trades, today)
+    previous = number(security.get('PREVPRICE'))
+    previous_date = day(security.get('PREVDATE'))
+    change = None
+    if price_type == 'last' and previous and previous > 0 and previous_date and price_date > previous_date:
+        change = str(price - previous)
+    return price, price_date, {'quote_date': price_date.isoformat(), 'quote_time': price_time,
+                               'quote_type': price_type, 'change_pp': change}
+
+
+def load_quote(isin):
+    reference, security, trades = market_data(isin)
+    price, _, metadata = quote_fields(security, trades, datetime.now(MOSCOW).date())
+    return {'isin': isin, 'name': security.get('SHORTNAME') or reference.get('SHORTNAME') or isin,
+            'quote_percent': str(price), **metadata}
+
+
+def load_bond(isin):
+    reference, security, trades = market_data(isin)
+    secid = quote(reference['SECID'], safe='')
+    today = datetime.now(MOSCOW).date()
+    price, price_date, metadata = quote_fields(security, trades, today)
     currency = currency_code(security.get('FACEUNIT'))
     face = number(security.get('FACEVALUE'))
     settlement = day(security.get('SETTLEDATE')) or today
@@ -256,5 +292,4 @@ def load_bond(isin):
 
     bond = Bond(isin, name, currency, face, price, fx, 'floating' if floating else 'fixed',
                 source='Московская биржа (ИСС)', **terms)
-    return bond, {'quote_date': price_date.isoformat(), 'quote_time': price_time, 'quote_type': price_type,
-                  'fx_date': fx_date.isoformat() if fx_date else None}
+    return bond, {**metadata, 'fx_date': fx_date.isoformat() if fx_date else None}
