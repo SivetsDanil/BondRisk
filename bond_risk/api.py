@@ -29,7 +29,23 @@ def selected_day(db, requested, dates=None):
         dates = archive.dates(db)
     if not dates or (requested and requested not in dates):
         return None
-    return archive.snapshot(db, requested or dates[0])
+    snapshot = archive.snapshot(db, requested or dates[0])
+    # The archive records the transport as well. Show only the quote provider on the site.
+    snapshot['source'] = moex.ISS_SOURCE
+    return snapshot
+
+
+def public_iss_error(message):
+    return message.replace(moex.RELAY_HOST, '«Резервный канал»')
+
+
+def public_sync_status(worker):
+    status = worker.status()
+    if status['source']:
+        status['source'] = moex.ISS_SOURCE
+    if status['error']:
+        status['error'] = public_iss_error(status['error'])
+    return status
 
 
 def require_day(db, requested):
@@ -51,7 +67,7 @@ def sync_market():
     require_moex()
     worker = current_app.extensions['market_sync']
     worker.start(force=True)
-    status = worker.status()
+    status = public_sync_status(worker)
     return {'sync': status}, 202 if status['running'] else 200
 
 
@@ -66,7 +82,7 @@ def instruments():
     worker = current_app.extensions['market_sync']
     if not current_app.testing:
         worker.start()
-    status = worker.status()
+    status = public_sync_status(worker)
     with read_database() as db:
         dates = archive.dates(db)
         snapshot = selected_day(db, request.args.get('date'), dates)
@@ -159,7 +175,7 @@ def incomplete_market_data(error):
 
 @api.errorhandler(moex.IssUnavailable)
 def iss_unavailable(error):
-    return {'error': str(error)}, 503
+    return {'error': public_iss_error(str(error))}, 503
 
 
 @api.app_errorhandler(413)

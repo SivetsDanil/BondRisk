@@ -138,6 +138,29 @@ class MoexIntegrationTest(unittest.TestCase):
             self.assertTrue(self.instruments()['sync']['running'])
             thread.return_value.start.assert_called_once()
 
+    def test_api_shows_quote_provider_and_keeps_relay_details_in_archive(self):
+        worker = self.client.application.extensions['market_sync']
+        worker.mode = 'relay'
+        self.sync()
+        data = self.instruments(date=PREVIOUS)
+        self.assertEqual(data['snapshot']['source'], 'ИСС Мосбиржи')
+        self.assertEqual(data['sync']['source'], 'ИСС Мосбиржи')
+        quote = self.client.get(f'/api/instruments/{ISIN}?date={PREVIOUS}').json
+        self.assertEqual(quote['instrument']['source'], 'ИСС Мосбиржи')
+        self.assertEqual(self.calculate(day=PREVIOUS).json['quotes'], [quote])
+        with closing(catalog.connect(self.database)) as db:
+            row = db.execute('SELECT source FROM archive_days WHERE market_date=?', (PREVIOUS,)).fetchone()
+            self.assertEqual(row['source'], 'ИСС Мосбиржи через Jina Reader')
+
+        worker.report(error='r.jina.ai вернул HTTP 429.')
+        status = self.instruments(date='2026-12-13')['sync']
+        self.assertEqual(status['source'], 'ИСС Мосбиржи')
+        self.assertNotIn('jina', status['error'].lower())
+        self.assertIn('HTTP 429', status['error'])
+        self.assertIn('r.jina.ai', worker.status()['error'])
+        with patch('bond_risk.sync.Thread'):
+            self.assertEqual(self.client.post('/api/sync').json['sync']['source'], 'ИСС Мосбиржи')
+
     def test_fixed_coupon_cash_flows_and_repeated_isin(self):
         self.sync()
         response = self.client.get(f'/api/instruments/{ISIN}?date={YESTERDAY}')

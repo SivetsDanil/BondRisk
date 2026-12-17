@@ -14,6 +14,8 @@ from .risk import InputError, is_valid_isin, normalize_isin
 
 
 ISS = 'https://iss.moex.com/iss'
+ISS_SOURCE = 'ИСС Мосбиржи'
+RELAY_HOST = 'r.jina.ai'
 BOARD = 'TQOB'
 SECURITIES = f'/engines/stock/markets/bonds/boards/{BOARD}/securities.json'
 MOSCOW = timezone(timedelta(hours=3))
@@ -39,8 +41,8 @@ class IncompleteMarketData(InputError):
 def fetch_iss(path, *, relay=False, **params):
     url = f'{ISS}{path}?' + urlencode({**params, 'iss.meta': 'off'})
     if relay:
-        url = 'https://r.jina.ai/' + url
-    host = 'r.jina.ai' if relay else 'iss.moex.com'
+        url = f'https://{RELAY_HOST}/' + url
+    host = RELAY_HOST if relay else 'iss.moex.com'
     try:
         with urlopen(url, timeout=16 if relay else 6) as response:
             data = response.read(2 * 1024 * 1024 + 1)
@@ -117,7 +119,7 @@ class IssClient:
 
     @property
     def source(self):
-        return 'ИСС Мосбиржи через Jina Reader' if self.relay else 'ИСС Мосбиржи'
+        return f'{ISS_SOURCE} через Jina Reader' if self.relay else ISS_SOURCE
 
     def get(self, path, **params):
         if not self.relay:
