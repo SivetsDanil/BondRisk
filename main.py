@@ -9,7 +9,7 @@ import click
 from flask import Flask, render_template
 from waitress import create_server
 
-from bond_risk import catalog
+from bond_risk import archive, catalog
 from bond_risk.api import api
 from bond_risk.market import cbr_rates, load_market_csv
 from bond_risk.risk import MAX_POSITIONS, InputError
@@ -21,8 +21,9 @@ ROOT = Path(__file__).resolve().parent
 
 def create_app(test_config=None):
     app = Flask(__name__, instance_path=str(ROOT / 'instance'))
+    default_database = Path(app.instance_path) / 'catalog.sqlite3'
     app.config.update(
-        DATABASE=os.environ.get('DV01_DATABASE', str(Path(app.instance_path) / 'catalog.sqlite3')),
+        DATABASE=os.environ.get('DV01_DATABASE', str(default_database)),
         DATASET=os.environ.get('DV01_DATASET', 'moex'),
         ISS_MODE=os.environ.get('DV01_ISS_MODE', 'auto'),
         MAX_CONTENT_LENGTH=64 * 1024,
@@ -35,6 +36,8 @@ def create_app(test_config=None):
     if dataset not in ('moex', 'demo', 'market'):
         raise ValueError('DV01_DATASET должен быть moex, demo или market.')
     catalog.initialize(database)
+    if dataset == 'moex' and Path(database).resolve() == default_database.resolve():
+        archive.seed_empty_archive(database)
     app.extensions['market_sync'] = MarketSync(database, app.config['ISS_MODE'])
     app.register_blueprint(api)
 

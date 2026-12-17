@@ -3,16 +3,40 @@ import json
 from contextlib import closing
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 
 from . import catalog, moex
 from .risk import Bond
 
 
 DAYS = 30
+STARTER_ARCHIVE = Path(__file__).with_name('data') / 'moex-2026-12-16.sqlite3'
 
 
 def window(today):
     return (today - timedelta(days=DAYS)).isoformat(), (today - timedelta(days=1)).isoformat()
+
+
+def seed_empty_archive(path):
+    """Populate only an empty local archive, including after a failed first sync."""
+    if not STARTER_ARCHIVE.is_file():
+        return
+    today = moex.today()
+    dates = window(today)
+    tables = ('currencies', 'bonds', 'archive_days', 'bond_prices', 'exchange_rates')
+    with closing(catalog.connect(path)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        if any(db.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone() for table in tables):
+            return
+        db.execute('ATTACH DATABASE ? AS seed', (str(STARTER_ARCHIVE),))
+        if not db.execute('SELECT 1 FROM seed.bond_prices WHERE trade_date BETWEEN ? AND ? LIMIT 1',
+                          dates).fetchone():
+            return
+        for table in tables:
+            db.execute(f'INSERT INTO main.{table} SELECT * FROM seed.{table}')
+        # Foreign keys remove prices and rates outside the current window.
+        db.execute('DELETE FROM main.archive_days WHERE market_date NOT BETWEEN ? AND ?', dates)
+        db.execute('DELETE FROM main.bonds WHERE maturity_date <= ?', (today.isoformat(),))
 
 
 def completed_days(path, today):
