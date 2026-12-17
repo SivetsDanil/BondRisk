@@ -14,6 +14,7 @@ DECIMAL_FIELDS = ('face_value', 'quote_percent', 'fx_to_rub', 'modified_duration
 
 def connect(path):
     db = sqlite3.connect(path)
+    db.execute('PRAGMA foreign_keys = ON')
     db.row_factory = sqlite3.Row
     return db
 
@@ -59,10 +60,43 @@ def initialize(path):
                 fx_date TEXT NOT NULL,
                 revision INTEGER NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS moex_quotes (
-                isin TEXT PRIMARY KEY,
-                fetched_at REAL NOT NULL,
-                payload TEXT NOT NULL
+            CREATE TABLE IF NOT EXISTS currencies (
+                code TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS bonds (
+                isin TEXT PRIMARY KEY NOT NULL,
+                secid TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                currency TEXT NOT NULL REFERENCES currencies(code),
+                maturity_date TEXT NOT NULL,
+                coupon_period INTEGER,
+                schedule TEXT
+            );
+            CREATE TABLE IF NOT EXISTS archive_days (
+                market_date TEXT PRIMARY KEY NOT NULL,
+                revision INTEGER NOT NULL,
+                source TEXT NOT NULL,
+                rates_complete INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS bond_prices (
+                isin TEXT NOT NULL REFERENCES bonds(isin) ON DELETE CASCADE,
+                trade_date TEXT NOT NULL REFERENCES archive_days(market_date) ON DELETE CASCADE,
+                face_value TEXT,
+                quote_percent TEXT,
+                accrued TEXT,
+                settlement_currency TEXT,
+                coupon_type TEXT NOT NULL CHECK (coupon_type IN ('fixed', 'floating')),
+                issue TEXT,
+                PRIMARY KEY (isin, trade_date)
+            );
+            CREATE INDEX IF NOT EXISTS prices_by_day ON bond_prices(trade_date);
+            CREATE TABLE IF NOT EXISTS exchange_rates (
+                currency TEXT NOT NULL REFERENCES currencies(code),
+                market_date TEXT NOT NULL REFERENCES archive_days(market_date) ON DELETE CASCADE,
+                fx_date TEXT NOT NULL,
+                fx_to_rub TEXT NOT NULL,
+                PRIMARY KEY (market_date, currency)
             );
         ''')
         for record in json.loads(FIXTURES.read_text(encoding='utf-8')):
@@ -100,22 +134,6 @@ def from_row(row):
 def snapshot(db, dataset):
     row = db.execute('SELECT market_date, fx_date, revision FROM snapshots WHERE dataset = ?', (dataset,)).fetchone()
     return dict(row) if row else None
-
-
-def recent_quote(path, isin, cutoff):
-    with closing(connect(path)) as db:
-        row = db.execute('SELECT payload FROM moex_quotes WHERE isin = ? AND fetched_at >= ?',
-                         (isin, cutoff)).fetchone()
-    return json.loads(row['payload']) if row else None
-
-
-def save_quote(path, isin, fetched_at, payload):
-    with closing(connect(path)) as db, db:
-        db.execute('''
-            INSERT INTO moex_quotes (isin, fetched_at, payload) VALUES (?, ?, ?)
-            ON CONFLICT(isin) DO UPDATE SET fetched_at = excluded.fetched_at, payload = excluded.payload
-            WHERE excluded.fetched_at >= moex_quotes.fetched_at
-        ''', (isin, fetched_at, json.dumps(payload, ensure_ascii=False)))
 
 
 def replace_market(path, bonds, market_date, fx_date):

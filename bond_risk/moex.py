@@ -5,21 +5,23 @@ import ssl
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from math import fsum
+from time import sleep
 from urllib.parse import quote, urlencode
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
-from .market import cbr_rates
-from .risk import Bond, InputError, is_valid_isin, normalize_isin
+from .risk import InputError, is_valid_isin, normalize_isin
 
 
 ISS = 'https://iss.moex.com/iss'
+BOARD = 'TQOB'
+SECURITIES = f'/engines/stock/markets/bonds/boards/{BOARD}/securities.json'
 MOSCOW = timezone(timedelta(hours=3))
 RUBLE_CODES = {'SUR', 'RUR', 'RUB'}
-EXAMPLES = (
-    {'isin': 'RU000A1038V6', 'name': 'ОФЗ 26238'},
-    {'isin': 'RU000A106Z61', 'name': 'ОФЗ 29025'},
-)
+
+
+def today():
+    return datetime.now(MOSCOW).date()
 
 
 class IssUnavailable(Exception):
@@ -34,59 +36,57 @@ class IncompleteMarketData(InputError):
     pass
 
 
-def fetch_iss(path, **params):
-    query = urlencode({'iss.meta': 'off', **params})
+def fetch_iss(path, *, relay=False, **params):
+    url = f'{ISS}{path}?' + urlencode({**params, 'iss.meta': 'off'})
+    if relay:
+        url = 'https://r.jina.ai/' + url
+    host = 'r.jina.ai' if relay else 'iss.moex.com'
     try:
-        with urlopen(f'{ISS}{path}?{query}', timeout=6) as response:
-            data = response.read(1024 * 1024 + 1)
-        if len(data) > 1024 * 1024:
+        with urlopen(url, timeout=16 if relay else 6) as response:
+            data = response.read(2 * 1024 * 1024 + 1)
+        if len(data) > 2 * 1024 * 1024:
             raise ValueError('слишком большой ответ')
-        return json.loads(data, parse_float=Decimal)
+        body = data.decode('utf-8-sig')
+        if relay:
+            body = body.split('Markdown Content:', 1)[-1].strip()
+        result = json.loads(body, parse_float=Decimal)
+        if not isinstance(result, dict):
+            raise ValueError('ожидался объект JSON')
+        return result
     except HTTPError as error:
-        if error.code == 404:
-            raise BondNotFound('ИСС не нашёл данные для этой облигации.') from error
-        raise IssUnavailable(f'ИСС Московской биржи вернул ошибку HTTP {error.code}.') from error
+        raise IssUnavailable(f'{host} вернул HTTP {error.code}. Повторите обновление позже.') from error
     except OSError as error:
         cause = error.reason if isinstance(error, URLError) else error
         if isinstance(cause, (TimeoutError, socket.timeout)):
-            message = 'ИСС Московской биржи не ответил вовремя. Проверьте доступ к iss.moex.com из сети сервера.'
+            message = f'{host} не ответил вовремя. Проверьте доступ к нему из сети сервера.'
         elif isinstance(cause, ssl.SSLCertVerificationError):
-            message = 'Сервер не доверяет сертификату ИСС. Проверьте сертификаты по инструкции Московской биржи.'
+            message = f'Сервер не доверяет сертификату {host}. Проверьте доверенные сертификаты.'
         elif isinstance(cause, socket.gaierror):
-            message = 'Сервер не смог определить сетевой адрес iss.moex.com.'
+            message = f'Сервер не смог определить сетевой адрес {host}.'
         else:
-            message = 'Не удалось подключиться к iss.moex.com. Проверьте сеть сервера.'
+            message = f'Не удалось подключиться к {host}. Проверьте сеть сервера.'
         raise IssUnavailable(message) from error
     except ValueError as error:
-        raise IssUnavailable('ИСС Московской биржи вернул неожиданный формат данных.') from error
+        raise IssUnavailable(f'{host} вернул неожиданный формат данных.') from error
 
 
 def records(payload, table):
     try:
         block = payload[table]
         columns = [name.upper() for name in block['columns']]
+        if not isinstance(block['data'], list) or any(
+            not isinstance(row, list) or len(row) != len(columns) for row in block['data']
+        ):
+            raise ValueError
         return [dict(zip(columns, row)) for row in block['data']]
-    except (KeyError, TypeError, AttributeError) as error:
-        raise IssUnavailable('ИСС Московской биржи вернул неожиданный формат данных.') from error
-
-
-def search_bonds(query):
-    filters = {'q': query, 'group_by': 'group', 'group_by_filter': 'stock_bonds'} if query else {
-        'group_by': 'type', 'group_by_filter': 'ofz_bond',
-    }
-    data = fetch_iss('/securities.json', is_trading=1, limit=20, **filters, **{'iss.only': 'securities'})
-    results = {}
-    for row in records(data, 'securities'):
-        isin = normalize_isin(row.get('ISIN'))
-        if (row.get('GROUP') != 'stock_bonds' or row.get('IS_TRADED') != 1
-                or not row.get('PRIMARY_BOARDID') or not is_valid_isin(isin)):
-            continue
-        name = row.get('NAME') or row.get('SHORTNAME') or isin
-        results.setdefault(isin, {'isin': isin, 'name': name})
-    return list(results.values())
+    except (KeyError, TypeError, AttributeError, ValueError) as error:
+        raise IssUnavailable(f'ИСС вернул некорректную таблицу {table}.') from error
 
 
 def number(value):
+    # Decimal fields in the saved schedule are encoded as strings.
+    if isinstance(value, str) and re.fullmatch(r'-?\d+(?:\.\d+)?', value):
+        value = Decimal(value)
     if isinstance(value, (int, Decimal)) and not isinstance(value, bool):
         value = Decimal(value)
         if value.is_finite() and abs(value) <= Decimal('1e12'):
@@ -105,25 +105,125 @@ def currency_code(code):
     return 'RUB' if code in RUBLE_CODES else code
 
 
-def read_quote(security, trades, today):
-    stamp = str(trades.get('SYSTIME') or '')
-    trade_date = day(trades.get('TRADEDATE')) or day(stamp[:10])
-    last = number(trades.get('LAST'))
-    previous_date = day(security.get('PREVDATE'))
-    previous = number(security.get('PREVPRICE'))
-    if last and last > 0 and trade_date and trade_date <= today and (
-        previous_date is None or trade_date >= previous_date
-    ):
-        trade_time = trades.get('TIME')
-        quote_time = trade_time if re.fullmatch(r'\d{2}:\d{2}:\d{2}', str(trade_time)) else None
-        price, price_date, price_type = last, trade_date, 'last'
-    elif previous and previous > 0 and previous_date and previous_date <= today:
-        price, price_date, price_type, quote_time = previous, previous_date, 'previous', None
-    else:
-        raise IncompleteMarketData('На Московской бирже нет цены сделки для этой облигации.')
-    if (today - price_date).days > 14:
-        raise IncompleteMarketData(f'Последняя доступная цена от {price_date:%d.%m.%Y}. За последние 14 дней цены нет.')
-    return price, price_date, price_type, quote_time
+class IssClient:
+    """One route per refresh. Never forward user positions or custom URLs to the relay."""
+
+    def __init__(self, mode):
+        if mode not in ('auto', 'direct', 'relay'):
+            raise InputError('DV01_ISS_MODE должен быть auto, direct или relay.')
+        self.mode = mode
+        self.relay = mode == 'relay'
+        self.direct_error = None
+
+    @property
+    def source(self):
+        return 'ИСС Мосбиржи через Jina Reader' if self.relay else 'ИСС Мосбиржи'
+
+    def get(self, path, **params):
+        if not self.relay:
+            try:
+                return fetch_iss(path, **params)
+            except IssUnavailable as error:
+                if self.mode == 'direct':
+                    raise
+                self.direct_error = str(error)
+                self.relay = True
+        try:
+            return fetch_iss(path, relay=True, **params)
+        except IssUnavailable:
+            sleep(2)
+            try:
+                return fetch_iss(path, relay=True, **params)
+            except IssUnavailable as error:
+                if self.direct_error:
+                    raise IssUnavailable(f'{self.direct_error} Резервный канал тоже недоступен. {error}') from error
+                raise
+
+    def reference(self):
+        payload = self.get(SECURITIES, **{
+            'iss.only': 'securities',
+            'securities.columns': 'BOARDID,SECID,ISIN,SHORTNAME,FACEUNIT,MATDATE,COUPONPERIOD',
+        })
+        result = {}
+        for row in records(payload, 'securities'):
+            code = row.get('SECID')
+            isin = normalize_isin(row.get('ISIN'))
+            maturity = day(row.get('MATDATE'))
+            currency = currency_code(row.get('FACEUNIT'))
+            if (row.get('BOARDID') != BOARD or not isinstance(code, str)
+                    or not re.fullmatch('[A-Z0-9_-]+', code) or not is_valid_isin(isin)
+                    or not maturity or not currency or not row.get('SHORTNAME') or code in result):
+                raise IssUnavailable('ИСС вернул неполные реквизиты облигаций. Справочник сохранён без изменений.')
+            period = number(row.get('COUPONPERIOD'))
+            result[code] = {
+                'secid': code, 'isin': isin, 'name': row['SHORTNAME'], 'currency': currency,
+                'maturity_date': maturity.isoformat(), 'coupon_period': int(period) if period else None,
+            }
+        if not result or len({row['isin'] for row in result.values()}) != len(result):
+            raise IssUnavailable('ИСС вернул пустой справочник или повторяющиеся ISIN.')
+        return result
+
+    def history(self, trade_date):
+        start = 0
+        rows = {}
+        while True:
+            params = {'date': trade_date.isoformat()}
+            if start:
+                params['start'] = start
+            payload = self.get('/history' + SECURITIES, **params)
+            page = records(payload, 'history')
+            cursor = records(payload, 'history.cursor')
+            total = cursor[0].get('TOTAL') if len(cursor) == 1 else None
+            if (not isinstance(total, int) or cursor[0].get('INDEX') != start
+                    or start + len(page) > total or (not page and start != total)):
+                raise IssUnavailable('ИСС вернул неполную страницу истории торгов.')
+            for row in page:
+                secid = row.get('SECID')
+                if (day(row.get('TRADEDATE')) != trade_date or row.get('BOARDID') != BOARD
+                        or not secid or secid in rows or 'CLOSE' not in row):
+                    raise IssUnavailable(f'Ошибка даты, режима или состава торгов за {trade_date:%d.%m.%Y}.')
+                rows[secid] = row
+            start += len(page)
+            if start == total:
+                return rows
+
+    def schedule(self, secid):
+        data = self.get(f'/securities/{quote(secid, safe="")}/bondization.json',
+                        **{'iss.only': 'coupons,amortizations,offers', 'limit': 'unlimited'})
+        for table in ('coupons', 'amortizations', 'offers'):
+            for row in records(data, table):
+                if row.get('SECID', secid) != secid:
+                    raise IssUnavailable('Получен график выплат другого выпуска.')
+        return data
+
+
+def daily_price(bond, row):
+    """CLOSE/ACCINT and the outstanding face must all belong to the requested trading day."""
+    face = number(row.get('FACEVALUE'))
+    price = number(row.get('CLOSE'))
+    currency = currency_code(row.get('FACEUNIT'))
+    if currency != bond['currency'] or row.get('MATDATE') != bond['maturity_date']:
+        raise IssUnavailable(f"Реквизиты {bond['isin']} в истории и справочнике расходятся.")
+    if not price or price <= 0 or row.get('NUMTRADES') == 0:
+        price = None
+    floating = bond['secid'].startswith('SU290') or 'RUONIA' in str(row.get('COUPON_DETAILS')).upper()
+    issue = None
+    if price is None:
+        issue = 'За этот день нет цены закрытия.'
+    elif not face or face <= 0:
+        issue = 'Нет номинала выпуска за этот день.'
+    elif row.get('FACEVALUE_TYPE') not in ('Фиксированный', None) or bond['secid'].startswith('SU520'):
+        issue = 'Для изменяемого номинала нужна отдельная модель выплат.'
+    elif floating and (not bond['coupon_period'] or not 1 <= round(365 / bond['coupon_period']) <= 99):
+        issue = 'Неизвестен период плавающего купона.'
+    accrued = number(row.get('ACCINT'))
+    return {
+        'isin': bond['isin'], 'face_value': str(face) if face is not None else None,
+        'quote_percent': str(price) if price is not None else None,
+        'accrued': str(accrued) if accrued is not None else None,
+        'settlement_currency': currency_code(row.get('CURRENCYID')),
+        'coupon_type': 'floating' if floating else 'fixed', 'issue': issue,
+    }
 
 
 def future_payments(payload, table, date_field, settlement, currency):
@@ -173,123 +273,30 @@ def fixed_risk(flows, settlement, dirty_price):
     return Decimal(str(duration)), Decimal(str(convexity))
 
 
-def scheduled_risk(secid, security, settlement, maturity, currency, face, price):
-    schedule = fetch_iss(f'/securities/{secid}/bondization.json',
-                         **{'iss.only': 'coupons,amortizations,offers', 'limit': 'unlimited'})
+def cash_flows(row, settlement):
+    schedule = json.loads(row['schedule'], parse_float=Decimal)
+    maturity = day(row['maturity_date'])
+    currency = row['currency']
+    face, price = Decimal(row['face_value']), Decimal(row['quote_percent'])
     for offer in records(schedule, 'offers'):
         start = day(offer.get('OFFERDATE') or offer.get('OFFERDATEEND') or offer.get('OFFERDATESTART'))
         if start is None or settlement < start < maturity:
             raise IncompleteMarketData('Для расчёта по бумаге с офертой или досрочным выкупом нужен отдельный график.')
     coupons = future_payments(schedule, 'coupons', 'COUPONDATE', settlement, currency)
     principal = future_payments(schedule, 'amortizations', 'AMORTDATE', settlement, currency)
-    if (principal and (max(principal) != maturity or sum(principal.values()) != face)) or (
-        not principal and security.get('AMORTBOND') == 'Y'
-    ):
+    if not principal or max(principal) != maturity or sum(principal.values()) != face:
         raise IncompleteMarketData('Биржевой график погашения неполон.')
-
-    next_coupon = day(security.get('NEXTCOUPON'))
-    period = number(security.get('COUPONPERIOD'))
-    if period and period > 0 and (not coupons or max(coupons) != maturity or (
-        next_coupon and next_coupon > settlement and next_coupon not in coupons
-    )):
+    if not coupons or max(coupons) != maturity:
         raise IncompleteMarketData('Биржевой график купонов неполон.')
-    if any(due > maturity for due in coupons):
-        raise IncompleteMarketData('В биржевом графике указан купон после погашения.')
-    accrued = number(security.get('ACCRUEDINT'))
-    settlement_currency = currency_code(security.get('CURRENCYID'))
-    if (coupons or period) and (accrued is None or (
-        accrued and settlement_currency and settlement_currency != currency
-    )):
+    if row['accrued'] is None:
         raise IncompleteMarketData('Биржа не предоставила накопленный купонный доход.')
+    accrued = Decimal(row['accrued'])
+    if accrued and row['settlement_currency'] != currency:
+        if row['settlement_currency'] != 'RUB':
+            raise IncompleteMarketData('Неизвестен курс для пересчёта НКД в валюту номинала.')
+        # ISS history reports ACCINT in settlement currency, e.g. RUB for a CNY-denominated OFZ.
+        accrued /= Decimal(row['fx_to_rub'])
     flows = coupons.copy()
-    for due, amount in (principal or {maturity: face}).items():
+    for due, amount in principal.items():
         flows[due] = flows.get(due, Decimal(0)) + amount
-    return fixed_risk(flows, settlement, face * price / 100 + (accrued or 0))
-
-
-def market_data(isin):
-    reference = fetch_iss('/securities.json', q=isin, limit=100, **{'iss.only': 'securities'})
-    matches = [row for row in records(reference, 'securities')
-               if row.get('ISIN') == isin and row.get('IS_TRADED') == 1 and row.get('PRIMARY_BOARDID')]
-    if not matches:
-        raise BondNotFound(f'Обращающаяся облигация с ISIN {isin} на Московской бирже не найдена.')
-    reference = matches[0]
-    secid = quote(reference['SECID'], safe='')
-    board = reference['PRIMARY_BOARDID']
-    instrument = fetch_iss(f'/engines/stock/markets/bonds/boards/{quote(board, safe="")}/securities/{secid}.json',
-                           **{'iss.only': 'securities,marketdata'})
-    security = next((row for row in records(instrument, 'securities') if row.get('ISIN') == isin), None)
-    if security is None:
-        raise BondNotFound(f'Облигация с ISIN {isin} не найдена в основном режиме торгов.')
-    trades = next((row for row in records(instrument, 'marketdata') if row.get('BOARDID') == board), {})
-    return reference, security, trades
-
-
-def quote_fields(security, trades, today):
-    price, price_date, price_type, price_time = read_quote(security, trades, today)
-    previous = number(security.get('PREVPRICE'))
-    previous_date = day(security.get('PREVDATE'))
-    change = None
-    if price_type == 'last' and previous and previous > 0 and previous_date and price_date > previous_date:
-        change = str(price - previous)
-    return price, price_date, {'quote_date': price_date.isoformat(), 'quote_time': price_time,
-                               'quote_type': price_type, 'change_pp': change}
-
-
-def load_quote(isin):
-    reference, security, trades = market_data(isin)
-    price, _, metadata = quote_fields(security, trades, datetime.now(MOSCOW).date())
-    return {'isin': isin, 'name': security.get('SHORTNAME') or reference.get('SHORTNAME') or isin,
-            'quote_percent': str(price), **metadata}
-
-
-def load_bond(isin):
-    reference, security, trades = market_data(isin)
-    secid = quote(reference['SECID'], safe='')
-    today = datetime.now(MOSCOW).date()
-    price, price_date, metadata = quote_fields(security, trades, today)
-    currency = currency_code(security.get('FACEUNIT'))
-    face = number(security.get('FACEVALUE'))
-    settlement = day(security.get('SETTLEDATE')) or today
-    maturity = day(security.get('MATDATE'))
-    if not currency or not face or face <= 0 or maturity is None or maturity <= settlement:
-        raise IncompleteMarketData('Биржа не предоставила номинал, валюту или будущую дату погашения.')
-    if any(security.get(flag) == 'Y' for flag in ('STRUCTBOND', 'CONVBOND', 'VARIABLEFACEVALUE')):
-        raise IncompleteMarketData('Для расчёта по этой облигации нужна отдельная модель выплат.')
-
-    name = security.get('SHORTNAME') or reference.get('SHORTNAME') or isin
-    details = fetch_iss(f'/securities/{secid}.json', **{'iss.only': 'description'})
-    description = {row['NAME']: row.get('VALUE') for row in records(details, 'description')}
-    bond_type = str(description.get('BOND_TYPE') or '').casefold()
-    # Older issues can also carry the OFZ-PK designation in their full issue name.
-    label = str(description.get('NAME') or '').casefold()
-    floating = ('плавающ' in bond_type or 'флоатер' in bond_type or
-                'офз-пк' in label or 'с переменным купонным доходом' in label or secid.startswith('SU290'))
-    terms = {}
-    if floating:
-        frequency = str(description.get('COUPONFREQUENCY') or '')
-        period = number(security.get('COUPONPERIOD'))
-        if re.fullmatch(r'[1-9]\d?', frequency):
-            payments = int(frequency)
-        else:
-            payments = round(365 / period) if period and period > 0 else 0
-        if not 1 <= payments <= 99:
-            raise IncompleteMarketData('Биржа не предоставила период плавающего купона.')
-        terms['payments_per_year'] = payments
-    else:
-        terms['modified_duration'], terms['convexity'] = scheduled_risk(
-            secid, security, settlement, maturity, currency, face, price)
-
-    fx_date, fx = None, Decimal(1)
-    if currency != 'RUB':
-        try:
-            fx_date, rates = cbr_rates(price_date)
-        except InputError as error:
-            raise IssUnavailable('Не удалось получить дневной курс Банка России. Повторите попытку позже.') from error
-        fx = rates.get(currency)
-        if fx is None:
-            raise IncompleteMarketData(f'Для валюты {currency} нет курса Банка России.')
-
-    bond = Bond(isin, name, currency, face, price, fx, 'floating' if floating else 'fixed',
-                source='Московская биржа (ИСС)', **terms)
-    return bond, {**metadata, 'fx_date': fx_date.isoformat() if fx_date else None}
+    return flows, face * price / 100 + accrued

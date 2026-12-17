@@ -2,27 +2,35 @@
 {% set active_page = 'instruments' %}
 
 {% block title %}Справочник облигаций{% endblock %}
+{% block head %}
+  {% if dataset == 'moex' %}
+  <script type="module" src="{{ url_for('static', filename='js/instruments.js') }}"></script>
+  {% endif %}
+{% endblock %}
 
 {% block content %}
 <main class="shell">
   <div class="intro">
     <div>
       <h1>Справочник облигаций</h1>
-      <p>{{ 'Выберите выпуск. Калькулятор запросит котировку по его ISIN на Московской бирже.' if dataset == 'moex' else 'Выберите облигацию, чтобы открыть калькулятор с её ISIN.' }}</p>
+      <p>{{ 'В архиве собраны ОФЗ с Московской биржи (режим TQOB) за последние 30 дней. Выберите день торгов, чтобы отследить выпуск или рассчитать DV01 по цене закрытия.' if dataset == 'moex' else 'Выберите облигацию, чтобы открыть калькулятор с её ISIN.' }}</p>
     </div>
     <span class="data-label"><span></span>{{ {'demo': 'Тестовые данные', 'market': 'Рыночный снимок', 'moex': 'Московская биржа'}[dataset] }}</span>
   </div>
 
-  {% if instruments %}
+  {% if dataset == 'moex' %}
+  {% include '_archive.html' %}
+  <p class="hint" id="archive-summary" role="status"></p>
+  <ul class="card instrument-list" id="archive-bonds" aria-label="Выпуски на выбранную дату" hidden></ul>
+  <button class="button button-plain" id="archive-more" type="button" aria-controls="archive-bonds" hidden>Показать ещё</button>
+  {% elif instruments %}
   <ul class="card instrument-list">
     {% for instrument in instruments %}
     <li>
       <div>
         <strong class="name">{{ instrument.name }}</strong>
-        <span class="isin-id">{{ instrument.isin }}{% if dataset != 'moex' %} · {{ instrument.currency }}{% endif %}</span>
-        {% if dataset != 'moex' %}
+        <span class="isin-id">{{ instrument.isin }} · {{ instrument.currency }}</span>
         <p class="hint">Номинал {{ instrument.face_value | string | replace('.', ',') }} {{ instrument.currency }} · котировка {{ instrument.quote_percent | string | replace('.', ',') }}% · {{ 'плавающий купон' if instrument.coupon_type == 'floating' else 'фиксированный купон' }}</p>
-        {% endif %}
       </div>
       <a class="button button-primary" href="{{ url_for('index', isin=instrument.isin) }}" aria-label="Открыть расчёт для {{ instrument.isin }}">К расчёту</a>
     </li>

@@ -9,10 +9,11 @@ import click
 from flask import Flask, render_template
 from waitress import create_server
 
-from bond_risk import catalog, moex
+from bond_risk import catalog
 from bond_risk.api import api
 from bond_risk.market import cbr_rates, load_market_csv
 from bond_risk.risk import MAX_POSITIONS, InputError
+from bond_risk.sync import MarketSync
 
 
 ROOT = Path(__file__).resolve().parent
@@ -23,6 +24,7 @@ def create_app(test_config=None):
     app.config.update(
         DATABASE=os.environ.get('DV01_DATABASE', str(Path(app.instance_path) / 'catalog.sqlite3')),
         DATASET=os.environ.get('DV01_DATASET', 'moex'),
+        ISS_MODE=os.environ.get('DV01_ISS_MODE', 'auto'),
         MAX_CONTENT_LENGTH=64 * 1024,
     )
     if test_config is not None:
@@ -33,6 +35,7 @@ def create_app(test_config=None):
     if dataset not in ('moex', 'demo', 'market'):
         raise ValueError('DV01_DATASET должен быть moex, demo или market.')
     catalog.initialize(database)
+    app.extensions['market_sync'] = MarketSync(database, app.config['ISS_MODE'])
     app.register_blueprint(api)
 
     @app.get('/index.html')
@@ -44,7 +47,7 @@ def create_app(test_config=None):
     @app.get('/instruments/')
     def instruments():
         if dataset == 'moex':
-            return render_template('instruments.html', dataset=dataset, instruments=moex.EXAMPLES)
+            return render_template('instruments.html', dataset=dataset, instruments=[])
         with closing(catalog.connect(database)) as db:
             bonds = catalog.list_bonds(db, dataset)
         return render_template('instruments.html', dataset=dataset, instruments=bonds)
@@ -54,6 +57,17 @@ def create_app(test_config=None):
     def method():
         return render_template('method.html')
 
+    @app.cli.command('sync-market')
+    def sync_market():
+        worker = app.extensions['market_sync']
+        worker.start(force=True, background=False)
+        status = worker.status()
+        if status['error']:
+            raise click.ClickException(status['error'])
+        with closing(catalog.connect(database)) as db:
+            days, rows = db.execute('SELECT count(DISTINCT trade_date), count(*) FROM bond_prices').fetchone()
+        click.echo(f"{status['source']}. Торговых дней: {days}. Записей по облигациям: {rows}.")
+
     @app.cli.command('import-market')
     @click.argument('csv_path', type=click.Path(exists=True, dir_okay=False, path_type=Path))
     @click.option('--date', 'market_date', required=True, type=click.DateTime(formats=['%Y-%m-%d']))
@@ -62,7 +76,7 @@ def create_app(test_config=None):
         if date_requested > date.today():
             raise click.ClickException('Дата рыночного снимка находится в будущем.')
         try:
-            fx_date, rates = cbr_rates(date_requested)
+            fx_date, rates, _ = cbr_rates(date_requested)
             bonds = load_market_csv(csv_path, rates)
             catalog.replace_market(database, bonds, date_requested, fx_date)
         except (InputError, OSError, UnicodeError) as error:
@@ -111,7 +125,10 @@ def main():
         for address, port in addresses:
             if ':' in address:
                 address = f'[{address}]'
+            print(f'Справочник облигаций: http://{address}:{port}/instruments/', flush=True)
             print(f'Экран расчёта DV01: http://{address}:{port}', flush=True)
+        if app.config['DATASET'] == 'moex':
+            app.extensions['market_sync'].start()
         server.run()
 
 

@@ -132,6 +132,26 @@ th:last-child, td:last-child { padding-right: 14px; }
 .instrument-list li + li { border-top: 1px solid var(--line); }
 .instrument-list .hint { margin-top: 6px; }
 .instrument-list .button { flex-shrink: 0; text-decoration: none; }
+.archive-panel { padding: 16px 22px; margin-bottom: 18px; }
+.archive-filters { display: grid; grid-template-columns: minmax(165px, 1fr) 3fr; gap: 12px; margin-bottom: 10px; }
+.archive-day, .archive-status { display: flex; align-items: center; justify-content: space-between; gap: 5px 12px; }
+.archive-day { margin-bottom: 4px; }
+.archive-day .button, .archive-status .button { min-height: 32px; padding: 4px 0; text-align: left; text-decoration: underline; }
+.archive-status { flex-wrap: wrap; }
+.archive-status p { flex: 1 1 360px; overflow-wrap: anywhere; }
+.sync-error { color: var(--danger); }
+#archive-source { margin-top: 4px; font-size: 12px; }
+#archive-summary { margin: 0 0 10px 3px; }
+#archive-bonds { width: 100%; }
+#archive-bonds li { display: grid; grid-template-columns: minmax(0, 1fr) 114px 286px; }
+#archive-bonds .name { overflow-wrap: anywhere; }
+.archive-quote { text-align: right; }
+.archive-quote .hint { display: block; font-size: 12px; }
+.archive-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.archive-actions .watched { color: var(--danger); }
+.archive-actions .hint { width: 87px; text-align: center; }
+#archive-more { display: flex; margin: 10px auto 0; }
+.watch-name:disabled, #save-position:disabled { cursor: default; opacity: .7; }
 
 @media (max-width: 970px) {
   .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -143,8 +163,14 @@ th:last-child, td:last-child { padding-right: 14px; }
   main { padding-top: 28px; }
   .intro { align-items: start; flex-direction: column; gap: 11px; margin-bottom: 20px; }
   .workspace { grid-template-columns: minmax(0, 1fr); }
+  #archive-bonds li { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+  .archive-actions { grid-column: 1 / -1; flex-wrap: wrap; justify-content: space-between; }
+  .archive-actions .button-plain { padding-inline: 0; }
 }
 @media (max-width: 540px) {
+  .archive-panel, #archive-bonds li { padding: 14px 16px; }
+  .archive-filters { grid-template-columns: minmax(0, 1fr); }
+  .archive-day { flex-direction: column; align-items: flex-start; }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   tbody { display: block; }
   tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 15px; padding: 13px 16px; border-top: 1px solid #e6ebf1; }

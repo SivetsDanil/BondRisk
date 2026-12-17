@@ -1,0 +1,26 @@
+<section class="card archive-panel" aria-label="Торговый день">
+  {% if active_page == 'instruments' %}
+  <div class="archive-filters">
+    <div class="field">
+      <label for="archive-date">Дата торгов</label>
+      <select id="archive-date" disabled><option>Проверяем архив…</option></select>
+    </div>
+    <div class="field">
+      <label for="archive-search">Название или ISIN</label>
+      <input id="archive-search" type="search" maxlength="80" placeholder="Например, ОФЗ или 26238"
+             autocomplete="off" spellcheck="false" aria-controls="archive-bonds" disabled>
+    </div>
+  </div>
+  {% else %}
+  <div class="archive-day">
+    <h2>Дата расчёта <span id="market-date">—</span></h2>
+    <a class="button button-plain" data-market-link href="{{ url_for('instruments') }}">Выбрать дату и облигацию</a>
+  </div>
+  {% endif %}
+  <div class="archive-status">
+    <p class="hint" id="sync-status" role="status">Проверяем архив ОФЗ в режиме TQOB…</p>
+    <button class="button button-plain" id="sync-retry" type="button" hidden>Повторить загрузку</button>
+  </div>
+  <p class="hint" id="archive-source">ОФЗ · режим TQOB</p>
+  <p class="error" id="watch-storage-error" role="status" hidden></p>
+</section>

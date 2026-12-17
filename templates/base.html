@@ -11,10 +11,10 @@
 <body{% block body_attributes %}{% endblock %}>
   <header class="topbar">
     <div class="topbar-content shell">
-      <a class="brand" href="{{ url_for('index') }}"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>Модуль риска</a>
+      <a class="brand" data-market-link href="{{ url_for('index', date=request.args.get('date')) }}"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>Модуль риска</a>
       <nav aria-label="Разделы">
         {% for target, label in [('index', 'Расчёт'), ('instruments', 'Справочник'), ('method', 'Методика')] %}
-        <a href="{{ url_for(target) }}"{% if active_page == target %} class="nav-active" aria-current="page"{% endif %}>{{ label }}</a>
+        <a data-market-link href="{{ url_for(target, date=request.args.get('date')) }}"{% if active_page == target %} class="nav-active" aria-current="page"{% endif %}>{{ label }}</a>
         {% endfor %}
       </nav>
     </div>

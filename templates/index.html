@@ -3,7 +3,7 @@
 
 {% block title %}Процентный риск облигаций{% endblock %}
 {% block head %}
-  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+  <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
 {% endblock %}
 {% block body_attributes %} data-dataset="{{ dataset }}" data-max-positions="{{ max_positions }}"{% endblock %}
 
@@ -14,9 +14,10 @@
         <h1>Процентный риск облигаций</h1>
         <p>Оцените, как изменится стоимость гипотетических позиций при росте ставки на 1 базисный пункт.</p>
       </div>
-      <span class="data-label"><span></span><strong id="dataset-label">{{ {'demo': 'Тестовые данные', 'market': 'Рыночный снимок', 'moex': 'Московская биржа · данные с задержкой'}[dataset] }}</strong></span>
+      <span class="data-label"><span></span><strong id="dataset-label">{{ {'demo': 'Тестовые данные', 'market': 'Рыночный снимок', 'moex': 'Московская биржа · итоги торгов'}[dataset] }}</strong></span>
     </div>
 
+    {% if dataset == 'moex' %}{% include '_archive.html' %}{% endif %}
     <div class="workspace">
       <div class="scenario-main">
         <section class="card form-card" aria-labelledby="form-heading">
@@ -26,14 +27,13 @@
           <form id="position-form" novalidate>
             {% if dataset == 'moex' %}
             <details class="bond-picker" id="bond-picker">
-              <summary>Выбрать облигацию с биржи</summary>
+              <summary>Выбрать облигацию за день</summary>
               <div class="field">
-                <label for="bond-search">Название или эмитент</label>
-                <input id="bond-search" type="search" maxlength="80" placeholder="Например, ОФЗ или Сбер" autocomplete="off" aria-controls="catalog" aria-describedby="catalog-hint catalog-error">
+                <label for="bond-search">Название или ISIN</label>
+                <input id="bond-search" type="search" maxlength="80" placeholder="Например, ОФЗ или 26238" autocomplete="off" aria-controls="catalog" aria-describedby="catalog-hint">
               </div>
               <p class="hint" id="catalog-hint" role="status" hidden></p>
               <div class="catalog" id="catalog" role="group" aria-label="Облигации Московской биржи"></div>
-              <p class="error" id="catalog-error" role="alert" hidden></p>
             </details>
             {% endif %}
             <div class="form-grid">
@@ -110,7 +110,6 @@
           <p id="watch-empty">Выберите выпуск и нажмите «Отслеживать облигацию».</p>
           <ul class="watch-list" id="watch-list"></ul>
           <p id="watch-status" role="status" hidden></p>
-          <p id="watch-storage-error" role="status" hidden></p>
         </section>
         {% else %}
         <section class="card catalog-card" aria-labelledby="catalog-heading">
@@ -126,7 +125,7 @@
     <details class="card methodology" id="method">
       <summary>Как рассчитывается DV01</summary>
       <div class="method-content">
-        <p>DV01 оценивает изменение стоимости позиции при росте ставки на один базисный пункт. <a href="{{ url_for('method') }}">Формула и правила расчёта</a>.</p>
+        <p>DV01 оценивает изменение стоимости позиции при росте ставки на один базисный пункт. <a data-market-link href="{{ url_for('method') }}">Формула и правила расчёта</a>.</p>
       </div>
     </details>
   </main>

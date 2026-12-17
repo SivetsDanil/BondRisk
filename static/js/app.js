@@ -1,22 +1,21 @@
+import {
+  $, isValidIsin, node, number, request, restoreWatches, searchBonds, setWatch, shortDate, startArchive, watches,
+} from './archive.js';
+
 (function () {
   'use strict';
 
-  const $ = id => document.getElementById(id);
   const currency = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
-  const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 4 });
   const money = value => currency.format(Math.abs(value) < 0.005 ? 0 : value);
   const signedMoney = value => value >= 0.005 ? `+${money(value)}` : money(value);
   const maxPositions = Number(document.body.dataset.maxPositions);
-  const liveMarket = document.body.dataset.dataset === 'moex';
+  const moex = document.body.dataset.dataset === 'moex';
   const bondPicker = $('bond-picker');
   const bondSearch = $('bond-search');
   const watchButton = $('watch-bond');
-  const watches = new Map();
-  const watchPrefix = 'bondrisk.watch.';
-  const watchQuotePrefix = 'bondrisk.watch-quote.';
+  const archive = new Map();
   const instruments = new Map();
   const pendingQuotes = new Map();
-  const quoteTimes = new Map();
   const findInstrument = isin => instruments.get(isin);
   let positions = [];
   let editing = -1;
@@ -26,33 +25,8 @@
   let loading = true;
   let saving = false;
   let marketRevision = null;
-  let quickBonds = [];
-  let defaultBonds = null;
-  let searchTimer;
-  let searchRequest;
-  let selectedBond = null;
+  let marketDate;
   let refreshingWatches = false;
-
-  async function request(path, options) {
-    const response = await fetch(path, options);
-    if (!response.ok && !response.headers.get('Content-Type')?.includes('application/json')) {
-      throw new Error('Сервер сейчас недоступен. Повторите попытку.');
-    }
-    const data = await response.json();
-    if (!response.ok) {
-      const error = new Error(data.error ?? 'Ошибка сервера.');
-      error.status = response.status;
-      throw error;
-    }
-    return data;
-  }
-
-  function node(tag, label, className) {
-    const element = document.createElement(tag);
-    if (label !== undefined) element.textContent = label;
-    if (className) element.className = className;
-    return element;
-  }
 
   function showLookupStatus(message) {
     $('isin-status').textContent = message;
@@ -60,14 +34,19 @@
   }
 
   function rememberQuote({ instrument, ...metadata }) {
+    if (metadata.quote_date !== marketDate) throw new Error('Дата котировки не совпадает с датой расчёта.');
     instruments.set(instrument.isin, { ...instrument, ...metadata });
-    quoteTimes.set(instrument.isin, Date.now());
   }
 
+  const fetchQuote = isin => request(`/api/instruments/${isin}?date=${marketDate}`);
+
   async function loadQuote(isin) {
-    if (Date.now() - quoteTimes.get(isin) < 60_000) return;
+    if (instruments.has(isin)) return;
+    const bond = archive.get(isin);
+    if (!bond) throw new Error(`Выпуска нет в справочнике за ${shortDate(marketDate)}.`);
+    if (bond.available === false) throw new Error(bond.issue || 'Недостаточно данных для расчёта DV01.');
     if (!pendingQuotes.has(isin)) {
-      pendingQuotes.set(isin, request(`/api/instruments/${isin}`)
+      pendingQuotes.set(isin, fetchQuote(isin)
         .then(rememberQuote).finally(() => pendingQuotes.delete(isin)));
     }
     await pendingQuotes.get(isin);
@@ -77,9 +56,8 @@
     const isin = $('isin').value.trim().toUpperCase();
     showLookupStatus('');
     syncFields();
-    if (!liveMarket || !isValidIsin(isin)) return;
-    if (Date.now() - quoteTimes.get(isin) < 60_000) return;
-    showLookupStatus('Загружаем данные Московской биржи…');
+    if (!moex || !marketDate || !isValidIsin(isin) || instruments.has(isin)) return;
+    showLookupStatus(`Загружаем данные за ${shortDate(marketDate)}…`);
     let message = '';
     try {
       await loadQuote(isin);
@@ -92,13 +70,9 @@
     }
   }
 
-  const shortDate = date => date.split('-').reverse().join('.');
-
   function quoteDetails(instrument) {
     if (!instrument.quote_date) return '';
-    const kind = instrument.quote_type === 'last' ? 'последняя сделка' : 'цена предыдущих торгов';
-    const time = instrument.quote_time ? ` ${instrument.quote_time} МСК` : '';
-    return `${kind} ${shortDate(instrument.quote_date)}${time}`;
+    return `цена закрытия ${shortDate(instrument.quote_date)}`;
   }
 
   function syncFields() {
@@ -112,7 +86,7 @@
     if (watchButton) {
       const watched = watches.has(isin);
       watchButton.textContent = watched ? 'Облигация под наблюдением' : 'Отслеживать облигацию';
-      watchButton.disabled = watched || !isValidIsin(isin);
+      watchButton.disabled = watched || !archive.has(isin);
     }
     if (!instrument) return;
 
@@ -162,16 +136,6 @@
     return fraction.length <= (mode === 'quantity' ? 0 : 2);
   }
 
-  function isValidIsin(isin) {
-    if (!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin)) return false;
-    const digits = isin.replace(/[A-Z]/g, letter => String(letter.charCodeAt(0) - 55));
-    const total = Array.from(digits).reverse().reduce((sum, digit, index) => {
-      const value = Number(digit) * (index % 2 ? 2 : 1);
-      return sum + (value > 9 ? value - 9 : value);
-    }, 0);
-    return total % 10 === 0;
-  }
-
   function previewValue(position) {
     const instrument = findInstrument(position.isin);
     if (position.mode === 'rub') return Number(position.amount);
@@ -181,7 +145,6 @@
   function resetForm() {
     $('position-form').reset();
     if (bondPicker) bondPicker.open = false;
-    selectedBond = null;
     editing = -1;
     $('form-heading').textContent = 'Новая позиция';
     $('save-position').textContent = 'Добавить позицию';
@@ -215,7 +178,7 @@
     }
     const activeEdit = editing;
     const activeRevision = revision;
-    if (liveMarket) {
+    if (moex) {
       saving = true;
       $('save-position').disabled = true;
       let errorMessage = '';
@@ -225,7 +188,7 @@
         errorMessage = error.message;
       } finally {
         saving = false;
-        $('save-position').disabled = false;
+        $('save-position').disabled = loading;
       }
       if (activeEdit !== editing || activeRevision !== revision || isin !== $('isin').value.trim().toUpperCase()
           || position.amount !== parseAmount() || position.mode !== $('mode').value) return;
@@ -339,7 +302,7 @@
       const calculated = await request('/api/calculate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ positions, revision: marketRevision }),
+        body: JSON.stringify({ positions, revision: marketRevision, date: marketDate }),
       });
       if (activeRevision === revision) {
         for (const quote of calculated.quotes ?? []) rememberQuote(quote);
@@ -359,7 +322,6 @@
   }
 
   function chooseBond(instrument) {
-    selectedBond = instrument;
     $('isin').value = instrument.isin;
     if (bondPicker) bondPicker.open = false;
     clearError();
@@ -368,12 +330,15 @@
   }
 
   function renderCatalog(items) {
-    const visible = liveMarket ? items : items.slice(0, 6);
+    const visible = moex ? items : items.slice(0, 6);
     $('catalog').replaceChildren(...visible.map(instrument => {
       const button = node('button', undefined, 'catalog-item');
       button.type = 'button';
+      button.id = `pick-${instrument.isin}`;
       const label = node('span');
-      label.append(node('strong', instrument.name), node('span', instrument.isin, 'isin-id'));
+      const quote = moex && instrument.quote_percent != null ? ` · ${number.format(instrument.quote_percent)}%` : '';
+      label.append(node('strong', instrument.name), node('span', instrument.isin + quote, 'isin-id'));
+      if (instrument.available === false) label.append(node('span', 'Только наблюдение', 'hint'));
       button.append(label);
       if (instrument.currency) button.append(node('span', instrument.currency, 'currency'));
       button.addEventListener('click', () => chooseBond(instrument));
@@ -386,148 +351,78 @@
     $(id).hidden = !message;
   }
 
-  function queueBondSearch() {
-    clearTimeout(searchTimer);
-    searchRequest?.abort();
+  function filterBonds() {
     if (!bondPicker.open) return;
-
-    const query = bondSearch.value.trim();
-    catalogMessage('catalog-error', '');
-    catalogMessage('catalog-hint', '');
-    renderCatalog(query ? [] : defaultBonds ?? quickBonds);
-    if (!query && defaultBonds) return;
-    if (query && query.length < 3) {
-      catalogMessage('catalog-hint', 'Введите хотя бы 3 символа.');
-      return;
-    }
-    catalogMessage('catalog-hint', query ? 'Ищем облигации…' : 'Загружаем список облигаций…');
-    searchTimer = setTimeout(() => searchBonds(query), query ? 300 : 0);
-  }
-
-  async function searchBonds(query) {
-    const controller = new AbortController();
-    searchRequest = controller;
-    try {
-      const { instruments: found } = await request(`/api/instruments/search?q=${encodeURIComponent(query)}`,
-        { signal: controller.signal });
-      if (controller.signal.aborted) return;
-      if (!query) {
-        const quickIsins = new Set(quickBonds.map(bond => bond.isin));
-        defaultBonds = [...quickBonds, ...found.filter(bond => !quickIsins.has(bond.isin))];
-      }
-      const items = query ? found : defaultBonds;
-      renderCatalog(items);
-      catalogMessage('catalog-hint', items.length ? '' : 'Облигации не найдены.');
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      catalogMessage('catalog-hint', '');
-      if (query) {
-        renderCatalog(quickBonds.filter(bond =>
-          `${bond.name} ${bond.isin}`.toLowerCase().includes(query.toLowerCase())));
-      }
-      catalogMessage('catalog-error', error.message || 'Не удалось загрузить список облигаций.');
-    }
-  }
-
-  function saveWatchData(key, value) {
-    try {
-      if (value === null) localStorage.removeItem(key);
-      else localStorage.setItem(key, value);
-    } catch {
-      catalogMessage('watch-storage-error', 'Браузер не смог сохранить список наблюдения.');
-    }
-  }
-
-  function restoreWatches() {
-    try {
-      for (let index = 0; index < localStorage.length; index += 1) {
-        const key = localStorage.key(index);
-        if (!key?.startsWith(watchPrefix)) continue;
-        const isin = key.slice(watchPrefix.length);
-        if (!isValidIsin(isin)) continue;
-        const quote = JSON.parse(localStorage.getItem(watchQuotePrefix + isin));
-        const name = localStorage.getItem(key);
-        const label = name && name !== isin ? name : quote?.name || isin;
-        watches.set(isin, { isin, name: label, quote, fresh: false });
-      }
-    } catch {
-      catalogMessage('watch-storage-error', 'Браузер не смог восстановить список наблюдения.');
-    }
+    if (!marketDate) return catalogMessage('catalog-hint', 'Выберите доступную дату в справочнике.');
+    const found = searchBonds([...archive.values()], bondSearch.value);
+    renderCatalog(found);
+    catalogMessage('catalog-hint', found.length ? '' : 'Облигации не найдены.');
   }
 
   function addWatch() {
     const isin = $('isin').value.trim().toUpperCase();
-    if (!isValidIsin(isin) || watches.has(isin)) return;
-    const instrument = findInstrument(isin);
-    const name = instrument?.name ?? (selectedBond?.isin === isin ? selectedBond.name : isin);
-    const quote = instrument?.quote_date ? {
-      name, quote_percent: instrument.quote_percent, quote_date: instrument.quote_date,
-      quote_time: instrument.quote_time, quote_type: instrument.quote_type, change_pp: instrument.change_pp,
-    } : null;
-    const fresh = Date.now() - quoteTimes.get(isin) < 60_000;
-    watches.set(isin, { isin, name, quote, fresh });
-    saveWatchData(watchPrefix + isin, name);
-    if (quote) saveWatchData(watchQuotePrefix + isin, JSON.stringify(quote));
-    syncFields();
-    renderWatches();
-    refreshWatches();
+    if (!archive.has(isin) || watches.has(isin)) return;
+    setWatch(isin, archive.get(isin).name);
+    watchesChanged();
   }
 
   function removeWatch(isin) {
-    watches.delete(isin);
-    saveWatchData(watchPrefix + isin, null);
-    saveWatchData(watchQuotePrefix + isin, null);
+    setWatch(isin, null);
     syncFields();
     renderWatches();
     if (!watches.size) catalogMessage('watch-status', '');
   }
 
+  function watchesChanged() {
+    syncFields();
+    renderWatches();
+    refreshWatches();
+  }
+
   function renderWatches() {
     $('watch-empty').hidden = watches.size > 0;
-    $('watch-refresh').disabled = refreshingWatches || !watches.size;
+    $('watch-refresh').disabled = refreshingWatches || !watches.size || !marketDate;
     $('watch-list').replaceChildren(...Array.from(watches.values(), bond => {
       const item = node('li');
       const { quote } = bond;
       const select = node('button', bond.name, 'row-button watch-name');
       select.type = 'button';
+      select.disabled = !archive.has(bond.isin);
       select.title = 'Открыть в калькуляторе';
       select.addEventListener('click', () => chooseBond(bond));
-      const price = quote ? `${number.format(quote.quote_percent)}%` : '—';
-      const detail = quote ? quoteDetails(quote) : 'Котировка пока не получена';
+      const price = quote?.quote_percent != null ? `${number.format(quote.quote_percent)}%` : '—';
+      const detail = quote ? quoteDetails(quote) : (marketDate ? `Нет цены за ${shortDate(marketDate)}` : 'Дата не выбрана');
       const change = quote?.change_pp == null ? '' :
         ` · ${Number(quote.change_pp) > 0 ? '+' : ''}${number.format(quote.change_pp)} п.п. к предыдущим торгам`;
-      const note = [quote && !bond.fresh && 'Сохранённая цена', bond.error].filter(Boolean).join(' · ');
       const remove = node('button', 'Убрать', 'row-button remove');
       remove.type = 'button';
       remove.setAttribute('aria-label', `Убрать из наблюдения ${bond.name}`);
       remove.addEventListener('click', () => removeWatch(bond.isin));
       item.append(select, node('strong', price, 'watch-price'), node('p', `${detail}${change}`, 'isin-id watch-detail'),
-        node('p', note, 'hint watch-note'), remove);
+        node('p', bond.error || '', 'hint watch-note'), remove);
       return item;
     }));
   }
 
   async function refreshWatches() {
-    if (refreshingWatches || !watches.size) return;
+    if (refreshingWatches || !watches.size || !marketDate) return;
     refreshingWatches = true;
     $('watch-refresh').disabled = true;
     catalogMessage('watch-status', 'Обновляем котировки…');
     let warning = '';
     try {
       for (const [isin, bond] of watches) {
+        if (!archive.has(isin)) continue;
         try {
-          const quote = await request(`/api/instruments/${isin}/quote`, { cache: 'no-store' });
+          const quote = await request(`/api/instruments/${isin}/quote?date=${marketDate}`, { cache: 'no-store' });
           if (watches.get(isin) !== bond) continue;
+          if (quote.quote_date !== marketDate) throw new Error('Дата котировки не совпадает с датой расчёта.');
           bond.quote = quote;
-          bond.fresh = true;
           bond.error = '';
-          if (bond.name === isin) bond.name = quote.name;
-          saveWatchData(watchQuotePrefix + isin, JSON.stringify(quote));
+          bond.name = quote.name;
         } catch (error) {
-          bond.fresh = false;
-          if (error.status === 503 || error instanceof TypeError) {
-            warning = error.status === 503 ? error.message : 'Не удалось связаться с сервером калькулятора.';
-            for (const item of watches.values()) item.fresh = false;
+          if (error.status === 503 || !error.status) {
+            warning = error.message;
             break;
           }
           bond.error = error.message;
@@ -540,42 +435,80 @@
     }
   }
 
+  async function updateArchive(snapshot, items, sync) {
+    const revised = snapshot.revision !== marketRevision;
+    if (revised) {
+      // После повторного импорта за тот же день пересчитываем предпросмотр уже введённых позиций.
+      loading = true;
+      $('save-position').disabled = true;
+      positionsChanged();
+      try {
+        const used = new Set(positions.map(position => position.isin));
+        const quotes = await Promise.all([...used].map(fetchQuote));
+        if (quotes.some(quote => quote.quote_date !== marketDate)) throw new Error('Проверьте дату расчёта.');
+        instruments.clear();
+        quotes.forEach(rememberQuote);
+        marketRevision = snapshot.revision;
+      } finally {
+        loading = false;
+        $('save-position').disabled = saving;
+        render();
+      }
+    }
+    archive.clear();
+    for (const bond of items) archive.set(bond.isin, bond);
+    const focused = $('catalog').contains(document.activeElement) && document.activeElement.id;
+    filterBonds();
+    if (focused) $(focused)?.focus({ preventScroll: true });
+    lookupIsin();
+    if (revised || !sync.running) refreshWatches();
+  }
+
+  function useCatalog({ dataset, snapshot, instruments: items, sync }, refresh) {
+    if (refresh) return updateArchive(snapshot, items, sync);
+    if (!items.length) throw new Error('Рыночный справочник пуст. Импортируйте CSV и обновите страницу.');
+    if (snapshot) {
+      marketRevision = snapshot.revision;
+      if (moex) marketDate = snapshot.market_date;
+      else $('dataset-label').textContent = `Рыночный снимок ${shortDate(snapshot.market_date)}`;
+    }
+    const catalog = moex ? archive : instruments;
+    for (const instrument of items) catalog.set(instrument.isin, instrument);
+    const selectedIsin = new URLSearchParams(location.search).get('isin')?.trim().toUpperCase();
+    if (catalog.has(selectedIsin) || (moex && selectedIsin && isValidIsin(selectedIsin))) {
+      $('isin').value = selectedIsin;
+    }
+    loading = false;
+    $('save-position').disabled = false;
+    $('load-example').hidden = dataset !== 'demo';
+    $('load-example').disabled = dataset !== 'demo';
+    if (moex) {
+      filterBonds();
+      renderWatches();
+      refreshWatches();
+    } else {
+      if (items.length > 6) $('catalog-hint').textContent = 'Выберите бумагу из списка или введите другой ISIN из справочника.';
+      renderCatalog(items);
+    }
+    lookupIsin();
+    render();
+  }
+
   async function start() {
     $('save-position').disabled = true;
     $('load-example').disabled = true;
+    if (moex) return startArchive(useCatalog);
     try {
-      const { dataset, snapshot, instruments: items, examples } = await request('/api/instruments');
-      if (!items.length && !liveMarket) throw new Error('Рыночный справочник пуст. Импортируйте CSV и обновите страницу.');
-      for (const instrument of items) instruments.set(instrument.isin, instrument);
-      const selectedIsin = new URLSearchParams(window.location.search).get('isin')?.trim().toUpperCase();
-      if (instruments.has(selectedIsin) || (liveMarket && selectedIsin && isValidIsin(selectedIsin))) {
-        $('isin').value = selectedIsin;
-        lookupIsin();
-      }
-      if (snapshot) {
-        marketRevision = snapshot.revision;
-        $('dataset-label').textContent = `Рыночный снимок ${shortDate(snapshot.market_date)}`;
-      }
-      if (items.length > 6) $('catalog-hint').textContent = 'Выберите бумагу из списка или введите другой ISIN из справочника.';
-      quickBonds = examples ?? items;
-      if (bondPicker?.open) queueBondSearch();
-      else renderCatalog(quickBonds);
-      loading = false;
-      $('save-position').disabled = false;
-      $('load-example').hidden = dataset !== 'demo';
-      $('load-example').disabled = dataset !== 'demo';
-      render();
+      useCatalog(await request('/api/instruments'));
     } catch (error) {
-      $('catalog-error').hidden = false;
-      $('catalog-error').textContent = error.message || 'Не удалось загрузить справочник.';
-      if (liveMarket) showLookupStatus($('catalog-error').textContent);
+      catalogMessage('catalog-error', error.message || 'Не удалось загрузить справочник.');
     }
   }
 
   $('position-form').addEventListener('submit', addOrUpdate);
   if (bondPicker) {
-    bondPicker.addEventListener('toggle', queueBondSearch);
-    bondSearch.addEventListener('input', () => { clearError(); queueBondSearch(); });
+    bondPicker.addEventListener('toggle', filterBonds);
+    bondSearch.addEventListener('input', () => { clearError(); filterBonds(); });
     bondSearch.addEventListener('keydown', event => {
       if (event.key !== 'Enter') return;
       event.preventDefault();
@@ -583,14 +516,10 @@
     });
   }
   if (watchButton) {
-    restoreWatches();
+    restoreWatches(watchesChanged);
     renderWatches();
     watchButton.addEventListener('click', addWatch);
     $('watch-refresh').addEventListener('click', refreshWatches);
-    setInterval(() => {
-      if (!document.hidden) refreshWatches();
-    }, 60_000);
-    refreshWatches();
   }
   $('isin').addEventListener('input', () => { clearError(); lookupIsin(); });
   $('amount').addEventListener('input', () => { clearError(); syncFields(); });

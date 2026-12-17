@@ -32,14 +32,18 @@ def parse_cbr_rates(content, requested_date):
     if root.tag != 'ValCurs' or actual > requested_date:
         raise ValueError('курсы вернулись с некорректной датой')
     rates = {'RUB': Decimal(1)}
+    names = {'RUB': 'Российский рубль'}
     for item in root.findall('Valute'):
         code = item.findtext('CharCode', '').strip()
+        if not re.fullmatch('[A-Z]{3}', code) or code in rates:
+            raise ValueError('некорректный код валюты')
+        names[code] = item.findtext('Name') or code
         nominal = parse_number(item.findtext('Nominal', ''), 'Nominal', minimum=Decimal('1'))
         value = parse_number(item.findtext('Value', ''), 'Value', minimum=Decimal('0.000000000001'))
         rates[code] = value / nominal
     if len(rates) < 2:
         raise ValueError('возвращён пустой справочник курсов')
-    return actual, rates
+    return actual, rates, names
 
 
 def parse_number(value, field, minimum=None):
